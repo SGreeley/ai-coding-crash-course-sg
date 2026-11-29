@@ -155,9 +155,10 @@ export function startProxy(opts: {
   saveChoice(path.join(opts.stateDir, ".agent-choice.json"), opts.choice);
 
   const proxy = spawn(
-    path.join(REPO, "node_modules", ".bin", "tsx"),
-    [path.join(LOGGER_DIR, "proxy.ts")],
+    process.execPath,
+    ["--import", "tsx", path.join(LOGGER_DIR, "proxy.ts")],
     {
+      cwd: REPO,
       env: {
         ...process.env,
         PORT: String(opts.port),
@@ -193,6 +194,10 @@ export function startProxy(opts: {
     proxy.on("exit", (code) => {
       clearTimeout(timer);
       reject(new Error(`proxy exited ${code}:\n${banner}`));
+    });
+    proxy.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
     });
   });
 }

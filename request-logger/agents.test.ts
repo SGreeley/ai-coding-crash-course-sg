@@ -15,10 +15,46 @@ import {
 } from "./agents";
 
 const PORT = { port: 8787, platform: "linux" as NodeJS.Platform };
+const HOST_PLATFORM = process.platform;
+
+/** Evaluate the generated assignments with a native shell and a fake agent. */
+function printedEnv(command: string, bin: string, variable: string): string {
+  const powershell = HOST_PLATFORM === "win32";
+  const tail = `${powershell ? "; " : " "}${bin}`;
+  expect(command.endsWith(tail)).toBe(true);
+  const assignments = command.slice(0, -tail.length);
+
+  if (powershell) {
+    const script = `${assignments}; [Console]::Write($env:${variable})`;
+    return execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(script, "utf16le").toString("base64"),
+      ],
+      { encoding: "utf8" }
+    );
+  }
+
+  const readVariable = 'process.stdout.write(process.env[process.argv[1]] ?? "")';
+  return execFileSync(
+    "/bin/sh",
+    [
+      "-c",
+      `${assignments} "$1" -e '${readVariable}' "$2"`,
+      "read-env",
+      process.execPath,
+      variable,
+    ],
+    { encoding: "utf8" }
+  );
+}
 
 /** Resolve, and fail loudly if the answer was not a usable target. */
-function target(agent: string, provider?: string) {
-  const result = resolveChoice({ agent, provider }, PORT);
+function target(agent: string, provider?: string, platform = PORT.platform) {
+  const result = resolveChoice({ agent, provider }, { ...PORT, platform });
   if (result.kind !== "target") {
     throw new Error(
       `expected a target for ${agent}/${provider}, got ${result.kind}`
@@ -28,8 +64,8 @@ function target(agent: string, provider?: string) {
 }
 
 /** Resolve a custom-base-url choice, and fail loudly if it was not a usable target. */
-function customTarget(choice: AgentChoice) {
-  const result = resolveChoice(choice, PORT);
+function customTarget(choice: AgentChoice, platform = PORT.platform) {
+  const result = resolveChoice(choice, { ...PORT, platform });
   if (result.kind !== "custom-target") {
     throw new Error(`expected a custom-target, got ${result.kind}`);
   }
@@ -1077,23 +1113,19 @@ describe("resolveChoice — custom base URL", () => {
 
 describe("resolveChoice — custom base URL, per-agent command template", () => {
   it("builds a one-run OpenCode provider config for the OpenAI-compatible route", () => {
-    const result = customTarget({
-      agent: "opencode",
-      provider: CUSTOM_ID,
-      customBaseUrl: "http://localhost:11434",
-      customRenderer: "openai",
-      customModel: "qwen3:8b",
-    });
-    const assignment = result.command.slice(0, -" opencode".length);
-    const serialized = execFileSync(
-      "/bin/sh",
-      [
-        "-c",
-        `${assignment} node -e 'process.stdout.write(process.env.OPENCODE_CONFIG_CONTENT)'`,
-      ],
-      { encoding: "utf8" }
+    const result = customTarget(
+      {
+        agent: "opencode",
+        provider: CUSTOM_ID,
+        customBaseUrl: "http://localhost:11434",
+        customRenderer: "openai",
+        customModel: "qwen3:8b",
+      },
+      HOST_PLATFORM
     );
-    const config = JSON.parse(serialized);
+    const config = JSON.parse(
+      printedEnv(result.command, "opencode", "OPENCODE_CONFIG_CONTENT")
+    );
 
     expect(config.provider["request-logger"]).toEqual({
       npm: "@ai-sdk/openai-compatible",
@@ -1108,23 +1140,19 @@ describe("resolveChoice — custom base URL, per-agent command template", () => 
 
   it("shell-quotes a model ID containing quotes and metacharacters", () => {
     const model = `model ' "$HOME"; printf INJECTED`;
-    const result = customTarget({
-      agent: "opencode",
-      provider: CUSTOM_ID,
-      customBaseUrl: "http://localhost:11434",
-      customRenderer: "openai",
-      customModel: model,
-    });
-    const assignment = result.command.slice(0, -" opencode".length);
-    const serialized = execFileSync(
-      "/bin/sh",
-      [
-        "-c",
-        `${assignment} node -e 'process.stdout.write(process.env.OPENCODE_CONFIG_CONTENT)'`,
-      ],
-      { encoding: "utf8" }
+    const result = customTarget(
+      {
+        agent: "opencode",
+        provider: CUSTOM_ID,
+        customBaseUrl: "http://localhost:11434",
+        customRenderer: "openai",
+        customModel: model,
+      },
+      HOST_PLATFORM
     );
-    const config = JSON.parse(serialized);
+    const config = JSON.parse(
+      printedEnv(result.command, "opencode", "OPENCODE_CONFIG_CONTENT")
+    );
 
     expect(config.model).toBe(`request-logger/${model}`);
     expect(config.provider["request-logger"].models).toEqual({
@@ -1670,19 +1698,6 @@ describe("resolveChoice — Mistral Vibe", () => {
     },
   ];
 
-  /** Run the printed assignments in a real shell and read one variable back. */
-  function envFrom(command: string, name: string): string {
-    const assignment = command.slice(0, -" vibe".length);
-    return execFileSync(
-      "/bin/sh",
-      [
-        "-c",
-        `${assignment} node -e 'process.stdout.write(process.env.${name} ?? "")'`,
-      ],
-      { encoding: "utf8" }
-    );
-  }
-
   it("is supported, with no provider question", () => {
     const vibe = listAgents().find((agent) => agent.id === "mistral-vibe");
     expect(vibe).toMatchObject({
@@ -1706,16 +1721,19 @@ describe("resolveChoice — Mistral Vibe", () => {
   });
 
   it("overrides Vibe's built-in mistral provider for one run, through VIBE_PROVIDERS", () => {
-    const { command } = target("mistral-vibe");
-    expect(command.endsWith(" vibe")).toBe(true);
-    expect(JSON.parse(envFrom(command, "VIBE_PROVIDERS"))).toEqual(
+    const { command } = target("mistral-vibe", undefined, HOST_PLATFORM);
+    expect(JSON.parse(printedEnv(command, "vibe", "VIBE_PROVIDERS"))).toEqual(
       VIBE_PROVIDERS
     );
   });
 
   it("turns Vibe's telemetry off, so its events do not land in the logs folder", () => {
     expect(
-      envFrom(target("mistral-vibe").command, "VIBE_ENABLE_TELEMETRY")
+      printedEnv(
+        target("mistral-vibe", undefined, HOST_PLATFORM).command,
+        "vibe",
+        "VIBE_ENABLE_TELEMETRY"
+      )
     ).toBe("false");
   });
 
@@ -1742,15 +1760,18 @@ describe("resolveChoice — Mistral Vibe", () => {
   });
 
   it("points a custom base URL target at the typed server with the same command shape", () => {
-    const result = customTarget({
-      agent: "mistral-vibe",
-      provider: CUSTOM_ID,
-      customBaseUrl: "http://localhost:9911",
-      customRenderer: "openai",
-    });
+    const result = customTarget(
+      {
+        agent: "mistral-vibe",
+        provider: CUSTOM_ID,
+        customBaseUrl: "http://localhost:9911",
+        customRenderer: "openai",
+      },
+      HOST_PLATFORM
+    );
     expect(result.upstreamBaseUrl).toBe("http://localhost:9911");
     expect(result.baseUrl).toBe("http://localhost:8787/v1");
-    expect(JSON.parse(envFrom(result.command, "VIBE_PROVIDERS"))).toEqual(
+    expect(JSON.parse(printedEnv(result.command, "vibe", "VIBE_PROVIDERS"))).toEqual(
       VIBE_PROVIDERS
     );
   });

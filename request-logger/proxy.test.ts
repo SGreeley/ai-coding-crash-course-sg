@@ -353,7 +353,7 @@ describe("readSettings (the test-only overrides)", () => {
   });
 
   it("moves both the saved choice and the logs folder under REQUEST_LOGGER_TEST_DIR", () => {
-    const dir = path.join(path.sep, "tmp", "e2e-run");
+    const dir = path.resolve(path.sep, "tmp", "e2e-run");
     const settings = readSettings({ [TEST_DIR_ENV]: dir }, HERE);
     expect(settings.logDir).toBe(path.join(dir, "logs"));
     expect(settings.stateFile).toBe(path.join(dir, ".agent-choice.json"));
