@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Form, useLocation } from "react-router";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
@@ -43,6 +43,7 @@ function RoleBadge({ role }: { role: string }) {
 export function DevUI({ users, currentUser, devCountry, countryTierInfo, countries }: DevUIProps) {
   const [minimized, setMinimized] = useState(false);
   const [open, setOpen] = useState(false);
+  const userChoicesId = useId();
   const location = useLocation();
   if (minimized) {
     return (
@@ -50,6 +51,7 @@ export function DevUI({ users, currentUser, devCountry, countryTierInfo, countri
         <Button
           size="sm"
           variant="outline"
+          aria-label="Expand DevUI"
           onClick={() => setMinimized(false)}
           className="bg-background/80 backdrop-blur-sm border-dashed shadow-lg"
         >
@@ -70,6 +72,7 @@ export function DevUI({ users, currentUser, devCountry, countryTierInfo, countri
           <Button
             size="icon-xs"
             variant="ghost"
+            aria-label="Minimize DevUI"
             onClick={() => setMinimized(true)}
           >
             <ChevronDown className="size-3" />
@@ -95,6 +98,8 @@ export function DevUI({ users, currentUser, devCountry, countryTierInfo, countri
             size="sm"
             variant="outline"
             className="w-full justify-between"
+            aria-expanded={open}
+            aria-controls={userChoicesId}
             onClick={() => setOpen(!open)}
           >
             Switch user
@@ -106,29 +111,31 @@ export function DevUI({ users, currentUser, devCountry, countryTierInfo, countri
             />
           </Button>
 
-          {open && (
-            <div className="absolute bottom-full mb-1 max-h-64 w-full overflow-y-auto rounded-md border bg-popover shadow-md">
-              {users.map((user) => (
-                <Form
-                  key={user.id}
-                  method="post"
-                  action={`/api/switch-user?redirectTo=${encodeURIComponent(location.pathname + location.search)}`}
+          <div
+            id={userChoicesId}
+            hidden={!open}
+            className="absolute bottom-full mb-1 max-h-64 w-full overflow-y-auto rounded-md border bg-popover shadow-md"
+          >
+            {users.map((user) => (
+              <Form
+                key={user.id}
+                method="post"
+                action={`/api/switch-user?redirectTo=${encodeURIComponent(location.pathname + location.search)}`}
+              >
+                <input type="hidden" name="userId" value={user.id} />
+                <button
+                  type="submit"
+                  className={cn(
+                    "flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent",
+                    currentUser?.id === user.id && "bg-accent"
+                  )}
                 >
-                  <input type="hidden" name="userId" value={user.id} />
-                  <button
-                    type="submit"
-                    className={cn(
-                      "flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent",
-                      currentUser?.id === user.id && "bg-accent"
-                    )}
-                  >
-                    <span className="flex-1 truncate">{user.name}</span>
-                    <RoleBadge role={user.role} />
-                  </button>
-                </Form>
-              ))}
-            </div>
-          )}
+                  <span className="flex-1 truncate">{user.name}</span>
+                  <RoleBadge role={user.role} />
+                </button>
+              </Form>
+            ))}
+          </div>
         </div>
 
         {/* Country Override (PPP) */}

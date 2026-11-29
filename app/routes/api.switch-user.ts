@@ -9,6 +9,10 @@ const switchUserSchema = z.object({
 });
 
 export async function action({ request, url }: Route.ActionArgs) {
+  if (!import.meta.env.DEV) {
+    throw new Response("Not Found", { status: 404 });
+  }
+
   const formData = await request.formData();
   const parsed = parseFormData(formData, switchUserSchema);
 

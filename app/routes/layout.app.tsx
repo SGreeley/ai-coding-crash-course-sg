@@ -3,23 +3,20 @@ import type { Route } from "./+types/layout.app";
 import { Sidebar } from "~/components/sidebar";
 import { DevUI } from "~/components/dev-ui";
 import { Toaster } from "sonner";
-import { getAllUsers, getUserById } from "~/services/userService";
-import { getCurrentUserId, getDevCountry } from "~/lib/session";
+import { getUserById } from "~/services/userService";
+import { getCurrentUserId } from "~/lib/session";
+import { loadDevUI } from "~/lib/dev-ui.server";
 import {
   getRecentlyProgressedCourses,
   calculateProgress,
   getCompletedLessonCount,
   getTotalLessonCount,
 } from "~/services/progressService";
-import { getCountryTierInfo, COUNTRIES } from "~/lib/ppp";
 import { isTeamAdmin } from "~/services/teamService";
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const users = getAllUsers();
   const currentUserId = await getCurrentUserId(request);
   const currentUser = currentUserId ? getUserById(currentUserId) : null;
-  const devCountry = await getDevCountry(request);
-  const countryTierInfo = getCountryTierInfo(devCountry);
 
   const recentCourses = currentUserId
     ? getRecentlyProgressedCourses(currentUserId).map((course) => {
@@ -47,7 +44,6 @@ export async function loader({ request }: Route.LoaderArgs) {
     : [];
 
   return {
-    users: users.map((u) => ({ id: u.id, name: u.name, role: u.role })),
     currentUser: currentUser
       ? {
           id: currentUser.id,
@@ -57,21 +53,16 @@ export async function loader({ request }: Route.LoaderArgs) {
         }
       : null,
     recentCourses,
-    devCountry,
-    countryTierInfo,
-    countries: COUNTRIES,
+    devUI: await loadDevUI(request),
     isTeamAdmin: currentUserId ? isTeamAdmin(currentUserId) : false,
   };
 }
 
 export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const {
-    users,
     currentUser,
     recentCourses,
-    devCountry,
-    countryTierInfo,
-    countries,
+    devUI,
     isTeamAdmin: userIsTeamAdmin,
   } = loaderData;
 
@@ -85,13 +76,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
       <main className="flex-1 overflow-y-auto">
         <Outlet />
       </main>
-      <DevUI
-        users={users}
-        currentUser={currentUser}
-        devCountry={devCountry}
-        countryTierInfo={countryTierInfo}
-        countries={countries}
-      />
+      {devUI && <DevUI {...devUI} currentUser={currentUser} />}
       <Toaster position="bottom-right" richColors closeButton />
     </div>
   );
