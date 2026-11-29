@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useFetcher, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import type { Route } from "./+types/courses.$slug";
 import {
@@ -42,6 +42,15 @@ import { formatDuration, formatPrice } from "~/lib/utils";
 import { renderMarkdown } from "~/lib/markdown.server";
 import { resolveCountry } from "~/lib/country.server";
 import { calculatePppPrice, getCountryTierInfo } from "~/lib/ppp";
+import { CourseRatingSummary } from "~/components/course-rating-summary";
+import {
+  canRateCourse,
+  getCourseRatingSummaries,
+  getUserCourseRating,
+  saveCourseRating,
+} from "~/services/courseRatingService";
+
+const ratingChoices = [1, 2, 3, 4, 5];
 
 export function meta({ loaderData }: Route.MetaArgs) {
   const title = loaderData?.course?.title ?? "Course";
@@ -66,6 +75,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
   const lessonCount = getLessonCountForCourse(course.id);
   const currentUserId = await getCurrentUserId(request);
+  const canRate = currentUserId !== null && canRateCourse(currentUserId, course);
 
   let enrolled = false;
   let progress = 0;
@@ -111,12 +121,101 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     lessonProgressMap,
     nextLessonId,
     currentUserId,
+    canRate,
+    myRating: canRate ? getUserCourseRating(currentUserId, course.id) : null,
+    ratingSummary: getCourseRatingSummaries([course.id]).get(course.id),
     pppPrice,
     tierInfo,
   };
 }
 
-// No action — enrollment is handled via the purchase confirmation page
+export async function action({ params, request }: Route.ActionArgs) {
+  if (request.method !== "POST") {
+    return data({ error: "Use the course rating form to save a rating." }, { status: 405 });
+  }
+
+  const userId = await getCurrentUserId(request);
+  if (userId === null) {
+    return data({ error: "Sign in to rate this course." }, { status: 401 });
+  }
+
+  const course = getCourseBySlug(params.slug);
+  if (!course) {
+    return data({ error: "Course not found." }, { status: 404 });
+  }
+
+  const formData = await request.formData().catch(() => null);
+  const values = formData?.getAll("rating") ?? [];
+  const rating = ratingChoices.find((choice) => String(choice) === values[0]);
+  if (values.length !== 1 || rating === undefined) {
+    return data({ error: "Choose a rating from 1 to 5 stars." }, { status: 400 });
+  }
+
+  if (!saveCourseRating(userId, course.id, rating)) {
+    return data({ error: "Only enrolled students can rate a published course." }, { status: 403 });
+  }
+
+  return { savedRating: rating };
+}
+
+function CourseRatingForm({
+  title,
+  rating,
+  actionData,
+}: {
+  title: string;
+  rating: number | null;
+  actionData: Route.ComponentProps["actionData"];
+}) {
+  const fetcher = useFetcher<typeof action>();
+  const pending = fetcher.state !== "idle";
+  const result = pending ? undefined : fetcher.data ?? actionData;
+  const error = result && "error" in result ? result.error : undefined;
+  const savedRating = result && "savedRating" in result ? result.savedRating : undefined;
+
+  return (
+    <fetcher.Form
+      method="post"
+      className="mt-6 space-y-3 rounded-lg border p-4"
+      onSubmit={(event) => {
+        if (pending) event.preventDefault();
+      }}
+    >
+      <fieldset aria-describedby="course-rating-help">
+        <legend className="font-semibold">Rate this course — {title}</legend>
+        <p id="course-rating-help" className="mt-1 text-sm text-muted-foreground">
+          Choose 1 to 5 stars. You can change your rating at any time.
+        </p>
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
+          {ratingChoices.map((choice) => (
+            <label key={choice} className="inline-flex min-h-8 cursor-pointer items-center gap-2">
+              <input
+                className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2"
+                type="radio"
+                name="rating"
+                value={choice}
+                defaultChecked={rating === choice}
+                required
+              />
+              {`${choice} ${choice === 1 ? "star" : "stars"}`}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <Button type="submit" aria-disabled={pending || undefined}>Submit rating</Button>
+      <p role="alert" className="text-sm text-destructive empty:m-0">
+        {error}
+      </p>
+      <p role="status" aria-atomic="true" className="text-sm empty:m-0">
+        {pending
+          ? "Saving rating."
+          : savedRating !== undefined
+            ? `Your rating of ${savedRating} out of 5 stars was saved.`
+            : ""}
+      </p>
+    </fetcher.Form>
+  );
+}
 
 export function HydrateFallback() {
   return (
@@ -169,7 +268,7 @@ export function HydrateFallback() {
   );
 }
 
-export default function CourseDetail({ loaderData }: Route.ComponentProps) {
+export default function CourseDetail({ loaderData, actionData }: Route.ComponentProps) {
   const {
     course,
     salesCopyHtml,
@@ -179,6 +278,9 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
     lessonProgressMap,
     nextLessonId,
     currentUserId,
+    canRate,
+    myRating,
+    ratingSummary,
     pppPrice,
     tierInfo,
   } = loaderData;
@@ -322,6 +424,21 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
           )}
         </div>
       </div>
+
+      <section className="mb-8" aria-labelledby="course-ratings-heading">
+        <h2 id="course-ratings-heading" className="mb-2 text-xl font-semibold">
+          Course rating
+        </h2>
+        <CourseRatingSummary summary={ratingSummary} />
+        {canRate && (
+          <CourseRatingForm
+            key={`${course.id}:${currentUserId}`}
+            title={course.title}
+            rating={myRating}
+            actionData={actionData}
+          />
+        )}
+      </section>
 
       {/* Two-column: sales copy left, sidebar right */}
       <div className="grid gap-8 lg:grid-cols-3">
