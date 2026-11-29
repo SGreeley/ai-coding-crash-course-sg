@@ -17,8 +17,11 @@ import {
   getOwnCourseFeedback,
   getPublicCourseFeedback,
   getPublicFeedbackForModeration,
+  getPublicFeedbackReplies,
   getUserCourseRating,
   hidePublicFeedback,
+  hidePublicFeedbackReply,
+  postPublicFeedbackReply,
   saveCourseFeedback,
   saveCourseRating,
 } from "./courseRatingService";
@@ -326,7 +329,7 @@ describe("course rating comments", () => {
     ).toBe(post().privateComment.body);
   });
 
-  it("only lets admins moderate public entries and keeps hidden entries in the average after author edits", () => {
+  it("keeps hidden entries in the average after author edits", () => {
     const admin = addUser(UserRole.Admin, "Admin");
     expect(saveCourseFeedback(base.user.id, base.course.id, post()).ok).toBe(
       true
@@ -335,9 +338,8 @@ describe("course rating comments", () => {
     expect(
       getPublicFeedbackForModeration(base.course.id, base.instructor.id)
     ).toBeNull();
-    expect(hidePublicFeedback(base.course.id, id, base.instructor.id)).toBe(
-      false
-    );
+    const unrelated = addUser(UserRole.Instructor, "UnrelatedInstructor");
+    expect(hidePublicFeedback(base.course.id, id, unrelated.id)).toBe(false);
     expect(hidePublicFeedback(base.course.id, id, admin.id)).toBe(true);
     expect(
       saveCourseFeedback(base.user.id, base.course.id, {
@@ -360,6 +362,99 @@ describe("course rating comments", () => {
         hidden: true,
       },
     ]);
+  });
+
+  it("publishes staff replies only on visible student comments and scopes moderation to the course", () => {
+    const { id: courseId } = base.course;
+    const admin = addUser(UserRole.Admin, "ReplyAdmin");
+    const outsider = addUser(UserRole.Instructor, "OtherCourseInstructor");
+    expect(saveCourseFeedback(base.user.id, courseId, { rating: 5 }).ok).toBe(
+      true
+    );
+    const { id } = getPublicCourseFeedback(courseId, 1).entries[0];
+    expect(
+      postPublicFeedbackReply(courseId, id, admin.id, "No comment yet")
+    ).toBe(404);
+    expect(
+      saveCourseFeedback(base.user.id, courseId, {
+        publicComment: post().publicComment,
+      }).ok
+    ).toBe(true);
+    expect(
+      postPublicFeedbackReply(courseId, id, outsider.id, "Other instructor")
+    ).toBe(403);
+    expect(postPublicFeedbackReply(courseId, id, base.user.id, "Student")).toBe(
+      403
+    );
+    expect(postPublicFeedbackReply(courseId, id, admin.id, "   ")).toBe(400);
+    expect(
+      postPublicFeedbackReply(courseId, id, admin.id, "**Admin reply**")
+    ).toBe(200);
+    expect(
+      postPublicFeedbackReply(
+        courseId,
+        id,
+        base.instructor.id,
+        "Instructor reply"
+      )
+    ).toBe(200);
+    const replies = getPublicFeedbackReplies(courseId, [id]);
+    expect(replies).toEqual(
+      expect.arrayContaining([
+        {
+          id: expect.any(String),
+          publicationId: id,
+          name: admin.name,
+          role: UserRole.Admin,
+          body: "**Admin reply**",
+        },
+        {
+          id: expect.any(String),
+          publicationId: id,
+          name: base.instructor.name,
+          role: UserRole.Instructor,
+          body: "Instructor reply",
+        },
+      ])
+    );
+    const adminReply = replies.find((reply) => reply.role === UserRole.Admin)!;
+    expect(hidePublicFeedbackReply(courseId, adminReply.id, outsider.id)).toBe(
+      false
+    );
+    expect(
+      hidePublicFeedbackReply(courseId, adminReply.id, base.instructor.id)
+    ).toBe(true);
+    expect(getPublicFeedbackReplies(courseId, [id])).toHaveLength(1);
+    expect(hidePublicFeedback(courseId, id, base.instructor.id)).toBe(true);
+    expect(getPublicFeedbackReplies(courseId, [id])).toEqual([]);
+    expect(
+      postPublicFeedbackReply(courseId, id, admin.id, "Hidden parent")
+    ).toBe(404);
+    expect(getCourseRatingSummaries([courseId]).get(courseId)).toEqual({
+      average: 5,
+      count: 1,
+    });
+  });
+
+  it("withdraws replies from public view when the student removes the parent comment", () => {
+    const { id: courseId } = base.course;
+    expect(saveCourseFeedback(base.user.id, courseId, post()).ok).toBe(true);
+    const { id } = getPublicCourseFeedback(courseId, 1).entries[0];
+    expect(
+      postPublicFeedbackReply(courseId, id, base.instructor.id, "Old reply")
+    ).toBe(200);
+    expect(
+      saveCourseFeedback(base.user.id, courseId, {
+        publicComment: { action: "remove" },
+      }).ok
+    ).toBe(true);
+    expect(getPublicFeedbackReplies(courseId, [id])).toEqual([]);
+    expect(
+      saveCourseFeedback(base.user.id, courseId, {
+        publicComment: { action: "save", body: "New comment" },
+      }).ok
+    ).toBe(true);
+    expect(getPublicFeedbackReplies(courseId, [id])).toEqual([]);
   });
 
   it("validates Unicode length and preserves normalized Markdown independently in each field", () => {

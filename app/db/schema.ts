@@ -114,6 +114,26 @@ export const courseRatingPublications = sqliteTable(
   ]
 );
 
+export const courseRatingReplies = sqliteTable(
+  "course_rating_replies",
+  {
+    id: text("id").primaryKey(),
+    publicationId: text("publication_id").notNull().references(
+      () => courseRatingPublications.id,
+      { onDelete: "cascade" }
+    ),
+    authorId: integer("author_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    authorRole: text("author_role").notNull().$type<UserRole.Admin | UserRole.Instructor>(),
+    body: text("body").notNull(),
+    postedAt: integer("posted_at").notNull(),
+    hiddenAt: integer("hidden_at"),
+  },
+  (table) => [
+    index("course_rating_replies_order").on(table.publicationId, table.postedAt, table.id),
+    check("course_rating_reply_staff", sql`${table.authorRole} in ('admin', 'instructor')`),
+  ]
+);
+
 export const courseRatingPrivateComments = sqliteTable(
   "course_rating_private_comments",
   {

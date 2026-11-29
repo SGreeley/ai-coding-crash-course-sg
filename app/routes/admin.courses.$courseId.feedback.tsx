@@ -4,6 +4,7 @@ import { AlertDialog } from "radix-ui";
 import { z } from "zod";
 import type { Route } from "./+types/admin.courses.$courseId.feedback";
 import { RatingCommentMarkdown } from "~/components/rating-comment-markdown";
+import { CourseFeedbackRole } from "~/components/course-feedback-role";
 import { Button } from "~/components/ui/button";
 import { UserRole } from "~/db/schema";
 import { getCurrentUserId } from "~/lib/session";
@@ -113,6 +114,7 @@ function PublicFeedbackEntry({
       >
         {author} on {title}
       </h2>
+      <CourseFeedbackRole role={UserRole.Student} />
       <p>{entry.rating} out of 5 stars</p>
       {entry.body && <RatingCommentMarkdown body={entry.body} />}
       <p role="status" id={statusId} className="text-sm text-muted-foreground">

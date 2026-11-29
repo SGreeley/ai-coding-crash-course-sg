@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useEffect, useId, useRef, useState } from "react";
+import { Link, useFetcher, useSearchParams } from "react-router";
+import { AlertDialog } from "radix-ui";
 import { toast } from "sonner";
 import type { Route } from "./+types/courses.$slug";
 import {
@@ -14,7 +15,7 @@ import {
   getNextIncompleteLesson,
 } from "~/services/progressService";
 import { getCurrentUserId } from "~/lib/session";
-import { CourseStatus, LessonProgressStatus } from "~/db/schema";
+import { CourseStatus, LessonProgressStatus, UserRole } from "~/db/schema";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
@@ -44,14 +45,21 @@ import { resolveCountry } from "~/lib/country.server";
 import { calculatePppPrice, getCountryTierInfo } from "~/lib/ppp";
 import { CourseRatingSummary } from "~/components/course-rating-summary";
 import { CourseRatingDialog } from "~/components/course-rating-dialog";
+import { CourseFeedbackRole } from "~/components/course-feedback-role";
 import { RatingCommentMarkdown } from "~/components/rating-comment-markdown";
-import { parseCourseFeedback } from "~/lib/course-feedback";
+import { Textarea } from "~/components/ui/textarea";
+import { countRatingComment, MAX_RATING_COMMENT_LENGTH, parseCourseFeedback } from "~/lib/course-feedback";
 import type { CourseFeedbackFailure } from "~/lib/course-feedback";
 import {
   canRateCourse,
+  getCourseFeedbackStaffRole,
   getCourseRatingSummaries,
   getUserCourseRating,
   getPublicCourseFeedback,
+  getPublicFeedbackReplies,
+  hidePublicFeedback,
+  hidePublicFeedbackReply,
+  postPublicFeedbackReply,
   saveCourseFeedback,
 } from "~/services/courseRatingService";
 
@@ -123,6 +131,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     ? requestedPage
     : 1;
 
+  const publicFeedback = getPublicCourseFeedback(course.id, feedbackPage);
   return {
     course: courseWithDetails,
     salesCopyHtml,
@@ -134,7 +143,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     currentUserId,
     canRate,
     myRating: currentUserId === null ? null : getUserCourseRating(currentUserId, course.id),
-    publicFeedback: getPublicCourseFeedback(course.id, feedbackPage),
+    publicFeedback,
+    publicReplies: getPublicFeedbackReplies(course.id, publicFeedback.entries.map((entry) => entry.id)),
+    staffFeedbackRole: getCourseFeedbackStaffRole(currentUserId, course),
     feedbackPage,
     ratingSummary: getCourseRatingSummaries([course.id]).get(course.id),
     pppPrice,
@@ -147,14 +158,20 @@ const feedbackActionHeaders = { "Cache-Control": "private, no-store" };
 function feedbackActionError(
   error: string,
   status: number,
-  field?: CourseFeedbackFailure["field"],
+  field?: CourseFeedbackFailure["field"]
 ) {
-  return data({ error, field, conflict: status === 409 }, { status, headers: feedbackActionHeaders });
+  return data(
+    { error, field, conflict: status === 409 },
+    { status, headers: feedbackActionHeaders }
+  );
 }
 
 export async function action({ params, request }: Route.ActionArgs) {
   if (request.method !== "POST") {
-    return feedbackActionError("Use the course feedback form to save your changes.", 405);
+    return feedbackActionError(
+      "Use the course feedback form to save your changes.",
+      405
+    );
   }
 
   const userId = await getCurrentUserId(request);
@@ -169,7 +186,63 @@ export async function action({ params, request }: Route.ActionArgs) {
 
   const formData = await request.formData().catch(() => null);
   if (!formData) {
-    return feedbackActionError("Use the course feedback form to save your changes.", 400);
+    return feedbackActionError(
+      "Use the course feedback form to save your changes.",
+      400
+    );
+  }
+  const intent = formData.get("intent");
+  if (
+    intent === "reply" ||
+    intent === "hide-entry" ||
+    intent === "hide-reply"
+  ) {
+    if (!getCourseFeedbackStaffRole(userId, course)) {
+      return feedbackActionError(
+        "Only authorized course staff can do this.",
+        403
+      );
+    }
+    const id = formData.get("feedbackId");
+    if (
+      typeof id !== "string" ||
+      !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
+    ) {
+      return feedbackActionError("Choose a valid feedback entry.", 400);
+    }
+    if (intent === "reply") {
+      const reply = formData.get("reply");
+      if (typeof reply !== "string")
+        return feedbackActionError("Enter a reply.", 400);
+      const result = postPublicFeedbackReply(course.id, id, userId, reply);
+      if (result === 400)
+        return feedbackActionError(
+          "Enter a reply of 1 to 5,000 characters.",
+          400
+        );
+      if (result === 403)
+        return feedbackActionError(
+          "Only authorized course staff can reply.",
+          403
+        );
+      if (result === 404)
+        return feedbackActionError(
+          "This student comment is no longer available.",
+          404
+        );
+      return data(
+        { message: `Your public reply for ${course.title} was posted.` },
+        { headers: feedbackActionHeaders }
+      );
+    }
+    const hide =
+      intent === "hide-entry" ? hidePublicFeedback : hidePublicFeedbackReply;
+    if (!hide(course.id, id, userId))
+      return feedbackActionError("This post could not be hidden.", 404);
+    return data(
+      { message: `Public feedback for ${course.title} was hidden.` },
+      { headers: feedbackActionHeaders }
+    );
   }
   const parsed = parseCourseFeedback(formData);
   if (!parsed.ok) {
@@ -247,6 +320,8 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
     canRate,
     myRating,
     publicFeedback,
+    publicReplies,
+    staffFeedbackRole,
     feedbackPage,
     ratingSummary,
     pppPrice,
@@ -422,6 +497,9 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
               title={course.title}
               page={feedbackPage}
               searchParams={searchParams}
+              replies={publicReplies}
+              staffRole={staffFeedbackRole}
+              focusFeedbackHeading={() => feedbackHeading.current?.focus()}
               {...publicFeedback}
             />
           )}
@@ -561,11 +639,64 @@ function PublicCourseFeedback({
   searchParams,
   entries,
   hasNext,
+  replies,
+  staffRole,
+  focusFeedbackHeading,
 }: ReturnType<typeof getPublicCourseFeedback> & {
   title: string;
   page: number;
   searchParams: URLSearchParams;
+  replies: ReturnType<typeof getPublicFeedbackReplies>;
+  staffRole: UserRole.Admin | UserRole.Instructor | null;
+  focusFeedbackHeading: () => void;
 }) {
+  const moderation = useFetcher<typeof action>();
+  const [target, setTarget] = useState<{
+    id: string;
+    name: string;
+    intent: "hide-entry" | "hide-reply";
+  } | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const trigger = useRef<HTMLButtonElement>(null);
+  const pending = useRef(false);
+  const busy = moderation.state !== "idle";
+
+  useEffect(() => {
+    if (!pending.current || busy || !moderation.data) return;
+    pending.current = false;
+    if ("message" in moderation.data && moderation.data.message) {
+      setNotice(moderation.data.message);
+      setTarget(null);
+    } else if ("error" in moderation.data && moderation.data.error) {
+      setError(moderation.data.error);
+    }
+  }, [busy, moderation.data]);
+
+  function hideButton(
+    id: string,
+    name: string,
+    intent: "hide-entry" | "hide-reply"
+  ) {
+    const label = intent === "hide-entry" ? "Hide public entry" : "Hide reply";
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        aria-label={`${label} from ${name} on ${title}`}
+        onClick={(event) => {
+          trigger.current = event.currentTarget;
+          setError("");
+          setNotice("");
+          setTarget({ id, name, intent });
+        }}
+      >
+        {label}
+      </Button>
+    );
+  }
+
   function feedbackPageHref(nextPage: number) {
     const params = new URLSearchParams(searchParams);
     if (nextPage === 1) params.delete(feedbackPageParam);
@@ -576,27 +707,115 @@ function PublicCourseFeedback({
 
   return (
     <>
+      <p role="status" className="text-sm empty:m-0">
+        {notice}
+      </p>
       {entries.length > 0 ? (
         <ul className="space-y-3">
           {entries.map((entry) => (
             <li key={entry.id}>
               <article className="space-y-2 rounded-lg border p-4">
-                <h3 className="font-semibold">
-                  {entry.authorName ?? "Anonymous enrolled student"} — {title}
-                </h3>
+                <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <h3 className="font-semibold">
+                    {entry.authorName ?? "Anonymous enrolled student"} — {title}
+                  </h3>
+                  <CourseFeedbackRole role={UserRole.Student} />
+                </header>
                 <p>{entry.rating} out of 5 stars</p>
                 {entry.body && <RatingCommentMarkdown body={entry.body} />}
+                <PublicFeedbackReplies
+                  replies={replies.filter(
+                    (reply) => reply.publicationId === entry.id
+                  )}
+                  renderHide={
+                    staffRole
+                      ? (id, name) => hideButton(id, name, "hide-reply")
+                      : undefined
+                  }
+                />
+                {staffRole && entry.body && (
+                  <PublicFeedbackReplyForm
+                    entryId={entry.id}
+                    title={title}
+                    author={entry.authorName ?? "Anonymous enrolled student"}
+                  />
+                )}
+                {staffRole &&
+                  hideButton(
+                    entry.id,
+                    entry.authorName ?? "Anonymous enrolled student",
+                    "hide-entry"
+                  )}
               </article>
             </li>
           ))}
         </ul>
       ) : (
         <p className="text-sm text-muted-foreground">
-          {page === 1 ? "No public feedback yet." : "No public feedback on this page."}
+          {page === 1
+            ? "No public feedback yet."
+            : "No public feedback on this page."}
         </p>
       )}
+      <AlertDialog.Root
+        open={target !== null}
+        onOpenChange={(open) => {
+          if (!open && !pending.current) setTarget(null);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
+          <AlertDialog.Content
+            className="fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-lg border bg-background p-6 shadow-lg"
+            onEscapeKeyDown={(event) => {
+              if (pending.current) event.preventDefault();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (trigger.current?.isConnected) trigger.current.focus();
+              else focusFeedbackHeading();
+            }}
+          >
+            <AlertDialog.Title className="text-lg font-semibold">
+              Hide public feedback for {title}?
+            </AlertDialog.Title>
+            <AlertDialog.Description>
+              Hide the{" "}
+              {target?.intent === "hide-reply"
+                ? "reply"
+                : "rating entry and any replies"}{" "}
+              from {target?.name}. The course average will stay the same.
+            </AlertDialog.Description>
+            <p role="alert" className="text-sm text-destructive empty:m-0">
+              {error}
+            </p>
+            <moderation.Form
+              method="post"
+              className="flex flex-wrap justify-end gap-2"
+              onSubmit={(event) => {
+                if (pending.current) event.preventDefault();
+                else pending.current = true;
+              }}
+            >
+              <input type="hidden" name="intent" value={target?.intent ?? ""} />
+              <input type="hidden" name="feedbackId" value={target?.id ?? ""} />
+              <AlertDialog.Cancel asChild>
+                <Button type="button" variant="outline" aria-disabled={busy}>
+                  Cancel
+                </Button>
+              </AlertDialog.Cancel>
+              <Button type="submit" variant="destructive" aria-disabled={busy}>
+                {busy ? "Hiding…" : "Hide public feedback"}
+              </Button>
+            </moderation.Form>
+          </AlertDialog.Content>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
       {(page > 1 || hasNext) && (
-        <nav aria-label={`Public feedback pages for ${title}`} className="flex flex-wrap items-center gap-3">
+        <nav
+          aria-label={`Public feedback pages for ${title}`}
+          className="flex flex-wrap items-center gap-3"
+        >
           {page > 1 && (
             <Button variant="outline" asChild>
               <Link to={feedbackPageHref(page - 1)}>Previous page</Link>
@@ -611,6 +830,135 @@ function PublicCourseFeedback({
         </nav>
       )}
     </>
+  );
+}
+
+function PublicFeedbackReplies({
+  replies,
+  renderHide,
+}: {
+  replies: ReturnType<typeof getPublicFeedbackReplies>;
+  renderHide?: (id: string, name: string) => React.ReactNode;
+}) {
+  if (!replies.length) return null;
+  return (
+    <ul aria-label="Staff replies" className="space-y-3 border-l pl-4">
+      {replies.map((reply) => (
+        <li key={reply.id} className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="flex flex-wrap items-center gap-2 font-medium">
+              {reply.name} <CourseFeedbackRole role={reply.role} />
+            </p>
+            {renderHide?.(reply.id, reply.name)}
+          </div>
+          <RatingCommentMarkdown body={reply.body} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PublicFeedbackReplyForm({
+  entryId,
+  title,
+  author,
+}: {
+  entryId: string;
+  title: string;
+  author: string;
+}) {
+  const actionResult = useFetcher<typeof action>();
+  const [draft, setDraft] = useState("");
+  const fieldId = useId();
+  const inFlight = useRef(false);
+  const details = useRef<HTMLDetailsElement>(null);
+  const summary = useRef<HTMLElement>(null);
+  const busy = actionResult.state !== "idle";
+  const message =
+    actionResult.data && "message" in actionResult.data
+      ? actionResult.data.message
+      : "";
+  const error =
+    actionResult.data && "error" in actionResult.data
+      ? actionResult.data.error
+      : "";
+  const length = countRatingComment(draft);
+
+  useEffect(() => {
+    if (!inFlight.current || busy || !actionResult.data) return;
+    inFlight.current = false;
+    if (message) {
+      setDraft("");
+      if (details.current) details.current.open = false;
+      summary.current?.focus();
+    }
+  }, [busy, actionResult.data, message]);
+
+  return (
+    <div className="space-y-2">
+      <details ref={details} className="space-y-2">
+        <summary
+          ref={summary}
+          aria-describedby={message ? `${fieldId}-posted` : undefined}
+          className="w-fit cursor-pointer rounded font-medium focus-visible:outline-2"
+        >
+          Reply publicly <span className="sr-only">to {author}</span>
+        </summary>
+        <actionResult.Form
+          method="post"
+          className="space-y-2"
+          onSubmit={(event) => {
+            if (
+              inFlight.current ||
+              !draft.trim() ||
+              length > MAX_RATING_COMMENT_LENGTH
+            )
+              event.preventDefault();
+            else inFlight.current = true;
+          }}
+        >
+          <input type="hidden" name="intent" value="reply" />
+          <input type="hidden" name="feedbackId" value={entryId} />
+          <label htmlFor={fieldId} className="font-medium">
+            Public reply for {title}
+          </label>
+          <Textarea
+            id={fieldId}
+            name="reply"
+            rows={4}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            aria-describedby={`${fieldId}-help`}
+            aria-invalid={length > MAX_RATING_COMMENT_LENGTH || undefined}
+            required
+          />
+          <p id={`${fieldId}-help`} className="text-sm text-muted-foreground">
+            Your name and role appear with your reply. Markdown is supported.{" "}
+            {length.toLocaleString("en-US")} of 5,000 characters.
+          </p>
+          {length > MAX_RATING_COMMENT_LENGTH && (
+            <p className="text-sm text-destructive">
+              Shorten the reply to 5,000 characters or fewer.
+            </p>
+          )}
+          <Button
+            type="submit"
+            className="aria-disabled:opacity-50"
+            aria-disabled={
+              busy || !draft.trim() || length > MAX_RATING_COMMENT_LENGTH
+            }
+          >
+            {busy ? "Posting reply…" : "Post reply"}
+          </Button>
+          <p role="alert" className="text-sm text-destructive empty:m-0">
+            {error}
+          </p>
+        </actionResult.Form>
+      </details>
+      <p id={`${fieldId}-posted`} className="text-sm empty:m-0">
+        {message}
+      </p>
+    </div>
   );
 }
 

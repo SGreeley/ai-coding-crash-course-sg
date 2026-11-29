@@ -2,6 +2,8 @@ import { data, Link } from "react-router";
 import { z } from "zod";
 import type { Route } from "./+types/instructor.$courseId.private-feedback";
 import { RatingCommentMarkdown } from "~/components/rating-comment-markdown";
+import { CourseFeedbackRole } from "~/components/course-feedback-role";
+import { UserRole } from "~/db/schema";
 import { getCurrentUserId } from "~/lib/session";
 import { parseParams } from "~/lib/validation";
 import { getInstructorCourseFeedback } from "~/services/courseRatingService";
@@ -77,6 +79,7 @@ export default function InstructorPrivateFeedback({
               <h2 className="text-lg font-semibold">
                 {authorName} on {title}
               </h2>
+              <CourseFeedbackRole role={UserRole.Student} />
               <p className="text-sm text-muted-foreground">
                 Sent{" "}
                 <time dateTime={new Date(sentAt).toISOString()}>

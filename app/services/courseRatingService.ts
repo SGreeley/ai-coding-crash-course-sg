@@ -4,6 +4,7 @@ import { db } from "~/db";
 import {
   courseRatingPrivateComments,
   courseRatingPublications,
+  courseRatingReplies,
   courseRatings,
   courses,
   CourseStatus,
@@ -33,6 +34,18 @@ export function canRateCourse(userId: number, course: RateableCourse) {
     getUserById(userId)?.role === UserRole.Student &&
     isUserEnrolled(userId, course.id)
   );
+}
+
+export function getCourseFeedbackStaffRole(
+  userId: number | null,
+  course: RateableCourse
+) {
+  if (userId === null) return null;
+  const role = getUserById(userId)?.role;
+  if (role === UserRole.Admin) return role;
+  if (role === UserRole.Instructor && course.instructorId === userId)
+    return role;
+  return null;
 }
 
 export function getCourseRatingSummaries(courseIds: number[]) {
@@ -254,6 +267,28 @@ export function saveCourseFeedback(
         if (changesAttribution) saved.push("attribution");
       }
 
+      if (removesPublic) {
+        const { id } = db
+          .select({ id: courseRatingPublications.id })
+          .from(courseRatingPublications)
+          .where(
+            and(
+              eq(courseRatingPublications.courseId, courseId),
+              eq(courseRatingPublications.userId, userId)
+            )
+          )
+          .get()!;
+        db.update(courseRatingReplies)
+          .set({ hiddenAt: Date.now() })
+          .where(
+            and(
+              eq(courseRatingReplies.publicationId, id),
+              isNull(courseRatingReplies.hiddenAt)
+            )
+          )
+          .run();
+      }
+
       if (privateBody !== undefined) {
         const sentAt = Date.now();
         const instructorId = course.instructorId;
@@ -346,6 +381,115 @@ export function getPublicCourseFeedback(courseId: number, page: number) {
   };
 }
 
+export function getPublicFeedbackReplies(
+  courseId: number,
+  publicationIds: string[]
+) {
+  if (!publicationIds.length) return [];
+  return db
+    .select({
+      id: courseRatingReplies.id,
+      publicationId: courseRatingReplies.publicationId,
+      name: users.name,
+      role: courseRatingReplies.authorRole,
+      body: courseRatingReplies.body,
+    })
+    .from(courseRatingReplies)
+    .innerJoin(users, eq(courseRatingReplies.authorId, users.id))
+    .innerJoin(
+      courseRatingPublications,
+      eq(courseRatingReplies.publicationId, courseRatingPublications.id)
+    )
+    .innerJoin(courses, eq(courseRatingPublications.courseId, courses.id))
+    .where(
+      and(
+        inArray(courseRatingReplies.publicationId, publicationIds),
+        eq(courseRatingPublications.courseId, courseId),
+        eq(courses.status, CourseStatus.Published),
+        isNull(courseRatingPublications.hiddenAt),
+        sql`${courseRatingPublications.body} is not null`,
+        isNull(courseRatingReplies.hiddenAt)
+      )
+    )
+    .orderBy(courseRatingReplies.postedAt, courseRatingReplies.id)
+    .all();
+}
+
+export function postPublicFeedbackReply(
+  courseId: number,
+  entryId: string,
+  actorId: number,
+  draft: string
+) {
+  const body = normalizeRatingComment(draft);
+  if (!body.trim() || countRatingComment(body) > MAX_RATING_COMMENT_LENGTH)
+    return 400;
+  return db.transaction(
+    () => {
+      const course = getCourseById(courseId);
+      if (!course || course.status !== CourseStatus.Published) return 404;
+      const role = getCourseFeedbackStaffRole(actorId, course);
+      if (!role) return 403;
+      const parent = db
+        .select({ body: courseRatingPublications.body })
+        .from(courseRatingPublications)
+        .where(
+          and(
+            eq(courseRatingPublications.id, entryId),
+            eq(courseRatingPublications.courseId, courseId),
+            isNull(courseRatingPublications.hiddenAt)
+          )
+        )
+        .get();
+      if (!parent?.body) return 404;
+      db.insert(courseRatingReplies)
+        .values({
+          id: randomUUID(),
+          publicationId: entryId,
+          authorId: actorId,
+          authorRole: role,
+          body,
+          postedAt: Date.now(),
+        })
+        .run();
+      return 200;
+    },
+    { behavior: "immediate" }
+  );
+}
+
+export function hidePublicFeedbackReply(
+  courseId: number,
+  replyId: string,
+  actorId: number
+) {
+  return db.transaction(
+    () => {
+      const course = getCourseById(courseId);
+      if (!course || !getCourseFeedbackStaffRole(actorId, course)) return false;
+      const courseEntries = db
+        .select({ id: courseRatingPublications.id })
+        .from(courseRatingPublications)
+        .where(eq(courseRatingPublications.courseId, courseId));
+      return (
+        db
+          .update(courseRatingReplies)
+          .set({
+            hiddenAt: sql`coalesce(${courseRatingReplies.hiddenAt}, ${Date.now()})`,
+          })
+          .where(
+            and(
+              eq(courseRatingReplies.id, replyId),
+              inArray(courseRatingReplies.publicationId, courseEntries)
+            )
+          )
+          .run().changes === 1
+      );
+    },
+    { behavior: "immediate" }
+  );
+}
+
 export function getInstructorCourseFeedback(courseId: number, userId: number) {
   const course = getCourseById(courseId);
   if (
@@ -419,7 +563,8 @@ export function hidePublicFeedback(
 ) {
   return db.transaction(
     () => {
-      if (getUserById(actorId)?.role !== UserRole.Admin) return false;
+      const course = getCourseById(courseId);
+      if (!course || !getCourseFeedbackStaffRole(actorId, course)) return false;
       return (
         db
           .update(courseRatingPublications)

@@ -57,6 +57,7 @@ async function seed() {
     DROP TABLE IF EXISTS teams;
     DROP TABLE IF EXISTS purchases;
     DROP TABLE IF EXISTS course_rating_private_comments;
+    DROP TABLE IF EXISTS course_rating_replies;
     DROP TABLE IF EXISTS course_rating_publications;
     DROP TABLE IF EXISTS course_ratings;
     DROP TABLE IF EXISTS enrollments;

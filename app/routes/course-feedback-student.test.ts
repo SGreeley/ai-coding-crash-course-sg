@@ -1,6 +1,12 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { courses, CourseStatus, enrollments, users } from "~/db/schema";
+import {
+  courses,
+  CourseStatus,
+  enrollments,
+  users,
+  UserRole,
+} from "~/db/schema";
 import { setCurrentUserId } from "~/lib/session";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import { loader as loadEditor } from "./api.course-rating-editor";
@@ -80,6 +86,70 @@ beforeEach(() => {
 });
 
 describe("course feedback overview and editor routes", () => {
+  it("publishes named staff replies through the course action and enforces its role checks", async () => {
+    await save(base.user.id, {
+      rating: "4",
+      publicAction: "save",
+      publicComment: "Helpful course",
+    });
+    const { id } = (await overview(null)).publicFeedback.entries[0];
+    const reply = {
+      intent: "reply",
+      feedbackId: id,
+      reply: "Thanks for the feedback.",
+    };
+    const admin = testDb
+      .insert(users)
+      .values({
+        name: "Test Admin",
+        email: "reply-admin@example.test",
+        role: UserRole.Admin,
+      })
+      .returning()
+      .get();
+    await expect(save(null, reply)).resolves.toMatchObject({
+      init: { status: 401 },
+    });
+    await expect(save(otherStudentId, reply)).resolves.toMatchObject({
+      init: { status: 403 },
+    });
+    await expect(save(base.instructor.id, reply)).resolves.toMatchObject({
+      data: { message: expect.stringContaining("was posted") },
+    });
+    await expect(
+      save(admin.id, { ...reply, reply: "A second reply." })
+    ).resolves.toMatchObject({
+      data: { message: expect.stringContaining("was posted") },
+    });
+    const publicCourse = await overview(null);
+    expect(publicCourse.staffFeedbackRole).toBeNull();
+    expect(publicCourse.publicReplies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: base.instructor.name,
+          role: UserRole.Instructor,
+          body: reply.reply,
+        }),
+        expect.objectContaining({
+          name: admin.name,
+          role: UserRole.Admin,
+          body: "A second reply.",
+        }),
+      ])
+    );
+    const { id: adminReplyId } = publicCourse.publicReplies.find(
+      (item) => item.role === UserRole.Admin
+    )!;
+    const hide = { intent: "hide-reply", feedbackId: adminReplyId };
+    await expect(save(base.user.id, hide)).resolves.toMatchObject({
+      init: { status: 403 },
+    });
+    await expect(save(base.instructor.id, hide)).resolves.toMatchObject({
+      data: { message: expect.stringContaining("was hidden") },
+    });
+    expect((await overview(null)).publicReplies).toHaveLength(1);
+  });
+
   it("keeps the anonymous author and private comment out of the course response", async () => {
     await expect(
       save(base.user.id, {
