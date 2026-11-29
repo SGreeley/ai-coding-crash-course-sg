@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, primaryKey, sqliteTable, text, integer, real } from "drizzle-orm/sqlite-core";
+import { check, foreignKey, index, primaryKey, sqliteTable, text, integer, real, unique } from "drizzle-orm/sqlite-core";
 
 export enum UserRole {
   Student = "student",
@@ -89,6 +89,47 @@ export const courseRatings = sqliteTable(
   (table) => [
     primaryKey({ columns: [table.courseId, table.userId] }),
     check("course_rating_stars", sql`${table.rating} in (1, 2, 3, 4, 5)`),
+  ]
+);
+
+export const courseRatingPublications = sqliteTable(
+  "course_rating_publications",
+  {
+    courseId: integer("course_id").notNull(),
+    userId: integer("user_id").notNull(),
+    id: text("id").notNull(),
+    body: text("body"),
+    showName: integer("show_name", { mode: "boolean" }).notNull().default(false),
+    publishedAt: integer("published_at").notNull(),
+    hiddenAt: integer("hidden_at"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.courseId, table.userId] }),
+    unique().on(table.id),
+    foreignKey({
+      columns: [table.courseId, table.userId],
+      foreignColumns: [courseRatings.courseId, courseRatings.userId],
+    }).onDelete("cascade"),
+    index("course_rating_publications_order").on(table.courseId, table.publishedAt, table.id),
+  ]
+);
+
+export const courseRatingPrivateComments = sqliteTable(
+  "course_rating_private_comments",
+  {
+    courseId: integer("course_id").notNull(),
+    userId: integer("user_id").notNull(),
+    instructorId: integer("instructor_id").notNull().references(() => users.id),
+    body: text("body").notNull(),
+    sentAt: integer("sent_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.courseId, table.userId] }),
+    foreignKey({
+      columns: [table.courseId, table.userId],
+      foreignColumns: [courseRatings.courseId, courseRatings.userId],
+    }).onDelete("cascade"),
+    index("course_rating_private_recipient").on(table.courseId, table.instructorId),
   ]
 );
 

@@ -185,7 +185,15 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
   const quizCount = lessonQuizzes.length;
 
-  return { course, lessonCount, enrollmentCount, students, quizCount };
+  return {
+    course,
+    lessonCount,
+    enrollmentCount,
+    students,
+    quizCount,
+    canReadPrivateFeedback:
+      user.role === UserRole.Instructor && course.instructorId === currentUserId,
+  };
 }
 
 export async function action({ params, request }: Route.ActionArgs) {
@@ -984,7 +992,14 @@ function statusBadgeColor(status: string) {
 export default function InstructorCourseEditor({
   loaderData,
 }: Route.ComponentProps) {
-  const { course, lessonCount, enrollmentCount, students, quizCount } = loaderData;
+  const {
+    course,
+    lessonCount,
+    enrollmentCount,
+    students,
+    quizCount,
+    canReadPrivateFeedback,
+  } = loaderData;
   const statusFetcher = useFetcher();
   const reorderFetcher = useFetcher();
   const lessonReorderFetcher = useFetcher();
@@ -1171,6 +1186,13 @@ export default function InstructorCourseEditor({
           <span className="text-xs text-muted-foreground">
             Slug: /courses/{course.slug}
           </span>
+          {canReadPrivateFeedback && (
+            <Button asChild variant="outline" size="sm">
+              <Link to={`/instructor/${course.id}/private-feedback`}>
+                Private feedback
+              </Link>
+            </Button>
+          )}
         </div>
       </div>
 

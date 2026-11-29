@@ -169,6 +169,13 @@ function CourseRow({
             {course.title}
           </Link>
           <p className="text-xs text-muted-foreground">{course.slug}</p>
+          <Link
+            to={`/admin/courses/${course.id}/feedback`}
+            aria-label={`Moderate public feedback for ${course.title}`}
+            className="mt-1 inline-block text-sm text-primary underline underline-offset-4"
+          >
+            Moderate public feedback
+          </Link>
         </div>
       </td>
       <td className="px-4 py-3">

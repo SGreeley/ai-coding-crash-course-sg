@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { Link, useFetcher, useSearchParams } from "react-router";
+import { useEffect, useRef } from "react";
+import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import type { Route } from "./+types/courses.$slug";
 import {
@@ -14,7 +14,7 @@ import {
   getNextIncompleteLesson,
 } from "~/services/progressService";
 import { getCurrentUserId } from "~/lib/session";
-import { LessonProgressStatus } from "~/db/schema";
+import { CourseStatus, LessonProgressStatus } from "~/db/schema";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
@@ -43,14 +43,19 @@ import { renderMarkdown } from "~/lib/markdown.server";
 import { resolveCountry } from "~/lib/country.server";
 import { calculatePppPrice, getCountryTierInfo } from "~/lib/ppp";
 import { CourseRatingSummary } from "~/components/course-rating-summary";
+import { CourseRatingDialog } from "~/components/course-rating-dialog";
+import { RatingCommentMarkdown } from "~/components/rating-comment-markdown";
+import { parseCourseFeedback } from "~/lib/course-feedback";
+import type { CourseFeedbackFailure } from "~/lib/course-feedback";
 import {
   canRateCourse,
   getCourseRatingSummaries,
   getUserCourseRating,
-  saveCourseRating,
+  getPublicCourseFeedback,
+  saveCourseFeedback,
 } from "~/services/courseRatingService";
 
-const ratingChoices = [1, 2, 3, 4, 5];
+const feedbackPageParam = "feedbackPage";
 
 export function meta({ loaderData }: Route.MetaArgs) {
   const title = loaderData?.course?.title ?? "Course";
@@ -112,6 +117,12 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     : courseWithDetails.price;
   const tierInfo = getCountryTierInfo(country);
 
+  const requestedPage = Number(new URL(request.url).searchParams.get(feedbackPageParam));
+  const feedbackPage = Number.isSafeInteger(requestedPage) && requestedPage > 1
+    && requestedPage <= Math.floor(Number.MAX_SAFE_INTEGER / 10)
+    ? requestedPage
+    : 1;
+
   return {
     course: courseWithDetails,
     salesCopyHtml,
@@ -122,99 +133,54 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     nextLessonId,
     currentUserId,
     canRate,
-    myRating: canRate ? getUserCourseRating(currentUserId, course.id) : null,
+    myRating: currentUserId === null ? null : getUserCourseRating(currentUserId, course.id),
+    publicFeedback: getPublicCourseFeedback(course.id, feedbackPage),
+    feedbackPage,
     ratingSummary: getCourseRatingSummaries([course.id]).get(course.id),
     pppPrice,
     tierInfo,
   };
 }
 
+const feedbackActionHeaders = { "Cache-Control": "private, no-store" };
+
+function feedbackActionError(
+  error: string,
+  status: number,
+  field?: CourseFeedbackFailure["field"],
+) {
+  return data({ error, field, conflict: status === 409 }, { status, headers: feedbackActionHeaders });
+}
+
 export async function action({ params, request }: Route.ActionArgs) {
   if (request.method !== "POST") {
-    return data({ error: "Use the course rating form to save a rating." }, { status: 405 });
+    return feedbackActionError("Use the course feedback form to save your changes.", 405);
   }
 
   const userId = await getCurrentUserId(request);
   if (userId === null) {
-    return data({ error: "Sign in to rate this course." }, { status: 401 });
+    return feedbackActionError("Sign in to rate this course.", 401);
   }
 
   const course = getCourseBySlug(params.slug);
   if (!course) {
-    return data({ error: "Course not found." }, { status: 404 });
+    return feedbackActionError("Course not found.", 404);
   }
 
   const formData = await request.formData().catch(() => null);
-  const values = formData?.getAll("rating") ?? [];
-  const rating = ratingChoices.find((choice) => String(choice) === values[0]);
-  if (values.length !== 1 || rating === undefined) {
-    return data({ error: "Choose a rating from 1 to 5 stars." }, { status: 400 });
+  if (!formData) {
+    return feedbackActionError("Use the course feedback form to save your changes.", 400);
+  }
+  const parsed = parseCourseFeedback(formData);
+  if (!parsed.ok) {
+    return feedbackActionError(parsed.error, parsed.status, parsed.field);
   }
 
-  if (!saveCourseRating(userId, course.id, rating)) {
-    return data({ error: "Only enrolled students can rate a published course." }, { status: 403 });
+  const result = saveCourseFeedback(userId, course.id, parsed.operations);
+  if (!result.ok) {
+    return feedbackActionError(result.error, result.status, result.field);
   }
-
-  return { savedRating: rating };
-}
-
-function CourseRatingForm({
-  title,
-  rating,
-  actionData,
-}: {
-  title: string;
-  rating: number | null;
-  actionData: Route.ComponentProps["actionData"];
-}) {
-  const fetcher = useFetcher<typeof action>();
-  const pending = fetcher.state !== "idle";
-  const result = pending ? undefined : fetcher.data ?? actionData;
-  const error = result && "error" in result ? result.error : undefined;
-  const savedRating = result && "savedRating" in result ? result.savedRating : undefined;
-
-  return (
-    <fetcher.Form
-      method="post"
-      className="mt-6 space-y-3 rounded-lg border p-4"
-      onSubmit={(event) => {
-        if (pending) event.preventDefault();
-      }}
-    >
-      <fieldset aria-describedby="course-rating-help">
-        <legend className="font-semibold">Rate this course — {title}</legend>
-        <p id="course-rating-help" className="mt-1 text-sm text-muted-foreground">
-          Choose 1 to 5 stars. You can change your rating at any time.
-        </p>
-        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
-          {ratingChoices.map((choice) => (
-            <label key={choice} className="inline-flex min-h-8 cursor-pointer items-center gap-2">
-              <input
-                className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2"
-                type="radio"
-                name="rating"
-                value={choice}
-                defaultChecked={rating === choice}
-                required
-              />
-              {`${choice} ${choice === 1 ? "star" : "stars"}`}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <Button type="submit" aria-disabled={pending || undefined}>Submit rating</Button>
-      <p role="alert" className="text-sm text-destructive empty:m-0">
-        {error}
-      </p>
-      <p role="status" aria-atomic="true" className="text-sm empty:m-0">
-        {pending
-          ? "Saving rating."
-          : savedRating !== undefined
-            ? `Your rating of ${savedRating} out of 5 stars was saved.`
-            : ""}
-      </p>
-    </fetcher.Form>
-  );
+  return data({ saved: result.saved }, { headers: feedbackActionHeaders });
 }
 
 export function HydrateFallback() {
@@ -268,7 +234,7 @@ export function HydrateFallback() {
   );
 }
 
-export default function CourseDetail({ loaderData, actionData }: Route.ComponentProps) {
+export default function CourseDetail({ loaderData }: Route.ComponentProps) {
   const {
     course,
     salesCopyHtml,
@@ -280,12 +246,24 @@ export default function CourseDetail({ loaderData, actionData }: Route.Component
     currentUserId,
     canRate,
     myRating,
+    publicFeedback,
+    feedbackPage,
     ratingSummary,
     pppPrice,
     tierInfo,
   } = loaderData;
   const isInstructor = currentUserId === course.instructorId;
+  const published = course.status === CourseStatus.Published;
   const [searchParams, setSearchParams] = useSearchParams();
+  const priorFeedbackPage = useRef(feedbackPage);
+  const feedbackHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (priorFeedbackPage.current !== feedbackPage) {
+      feedbackHeading.current?.focus();
+      priorFeedbackPage.current = feedbackPage;
+    }
+  }, [feedbackPage]);
 
   useEffect(() => {
     if (searchParams.get("already_enrolled") === "1") {
@@ -425,20 +403,30 @@ export default function CourseDetail({ loaderData, actionData }: Route.Component
         </div>
       </div>
 
-      <section className="mb-8" aria-labelledby="course-ratings-heading">
-        <h2 id="course-ratings-heading" className="mb-2 text-xl font-semibold">
-          Course rating
-        </h2>
-        <CourseRatingSummary summary={ratingSummary} />
-        {canRate && (
-          <CourseRatingForm
-            key={`${course.id}:${currentUserId}`}
-            title={course.title}
-            rating={myRating}
-            actionData={actionData}
-          />
-        )}
-      </section>
+      {(published || myRating !== null) && (
+        <section className="mb-8 space-y-3" aria-labelledby="course-feedback">
+          <h2 ref={feedbackHeading} id="course-feedback" tabIndex={-1} className="text-xl font-semibold">
+            Course feedback
+          </h2>
+          {published && <CourseRatingSummary summary={ratingSummary} />}
+          {(canRate || myRating !== null) && (
+            <CourseRatingDialog
+              key={`${course.id}:${currentUserId}`}
+              title={course.title}
+              slug={course.slug}
+              rating={myRating}
+            />
+          )}
+          {published && (
+            <PublicCourseFeedback
+              title={course.title}
+              page={feedbackPage}
+              searchParams={searchParams}
+              {...publicFeedback}
+            />
+          )}
+        </section>
+      )}
 
       {/* Two-column: sales copy left, sidebar right */}
       <div className="grid gap-8 lg:grid-cols-3">
@@ -564,6 +552,65 @@ export default function CourseDetail({ loaderData, actionData }: Route.Component
         </div>
       </div>
     </div>
+  );
+}
+
+function PublicCourseFeedback({
+  title,
+  page,
+  searchParams,
+  entries,
+  hasNext,
+}: ReturnType<typeof getPublicCourseFeedback> & {
+  title: string;
+  page: number;
+  searchParams: URLSearchParams;
+}) {
+  function feedbackPageHref(nextPage: number) {
+    const params = new URLSearchParams(searchParams);
+    if (nextPage === 1) params.delete(feedbackPageParam);
+    else params.set(feedbackPageParam, String(nextPage));
+    const search = params.toString();
+    return `${search ? `?${search}` : ""}#course-feedback`;
+  }
+
+  return (
+    <>
+      {entries.length > 0 ? (
+        <ul className="space-y-3">
+          {entries.map((entry) => (
+            <li key={entry.id}>
+              <article className="space-y-2 rounded-lg border p-4">
+                <h3 className="font-semibold">
+                  {entry.authorName ?? "Anonymous enrolled student"} — {title}
+                </h3>
+                <p>{entry.rating} out of 5 stars</p>
+                {entry.body && <RatingCommentMarkdown body={entry.body} />}
+              </article>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          {page === 1 ? "No public feedback yet." : "No public feedback on this page."}
+        </p>
+      )}
+      {(page > 1 || hasNext) && (
+        <nav aria-label={`Public feedback pages for ${title}`} className="flex flex-wrap items-center gap-3">
+          {page > 1 && (
+            <Button variant="outline" asChild>
+              <Link to={feedbackPageHref(page - 1)}>Previous page</Link>
+            </Button>
+          )}
+          <span>Page {page}</span>
+          {hasNext && (
+            <Button variant="outline" asChild>
+              <Link to={feedbackPageHref(page + 1)}>Next page</Link>
+            </Button>
+          )}
+        </nav>
+      )}
+    </>
   );
 }
 
