@@ -40,9 +40,7 @@ function slugify(title: string): string {
 
 // ─── Seed Data ───
 
-async function seed() {
-  console.log("Seeding database...");
-
+function resetDatabase() {
   // Drop and recreate tables for a clean seed
   sqlite.exec(`
     DROP TABLE IF EXISTS video_watch_events;
@@ -74,7 +72,9 @@ async function seed() {
   migrate(db, { migrationsFolder });
 
   console.log("Tables created.");
+}
 
+function seedData() {
   // ─── Users ───
   // 1 admin, 2 instructors, 5 students
 
@@ -1408,6 +1408,142 @@ You've completed the Building REST APIs course. You now have the skills to build
 
   console.log("Created 7 enrollments.");
 
+  // ─── Course Feedback ───
+  const [emma, james, olivia, liam, sophia] = students;
+  const typescriptCourseId = course1.id;
+  const apiCourseId = course2.id;
+  const feedbackDate = (days: number) => Date.parse(daysAgo(days));
+
+  db.insert(schema.courseRatings)
+    .values([
+      { courseId: typescriptCourseId, userId: james.id, rating: 5 },
+      { courseId: typescriptCourseId, userId: emma.id, rating: 4 },
+      { courseId: typescriptCourseId, userId: olivia.id, rating: 3 },
+      { courseId: apiCourseId, userId: emma.id, rating: 5 },
+      { courseId: apiCourseId, userId: liam.id, rating: 4 },
+    ])
+    .run();
+
+  db.insert(schema.courseRatingPublications)
+    .values([
+      {
+        id: "seed-typescript-james-review",
+        courseId: typescriptCourseId,
+        userId: james.id,
+        body: "The **type narrowing** examples helped me use TypeScript at work.",
+        audience: "site",
+        showName: true,
+        publishedAt: feedbackDate(9),
+      },
+      {
+        id: "seed-typescript-emma-review",
+        courseId: typescriptCourseId,
+        userId: emma.id,
+        body: "The generics quiz helped. I'd like another practice exercise before the advanced module.",
+        audience: "enrolled",
+        showName: false,
+        publishedAt: feedbackDate(8),
+      },
+    ])
+    .run();
+
+  db.insert(schema.courseRatingReplies)
+    .values({
+      id: "seed-typescript-instructor-review-reply",
+      publicationId: "seed-typescript-emma-review",
+      authorId: instructor1.id,
+      authorRole: UserRole.Instructor,
+      body: "Try rewriting the utility types example with a different data shape.",
+      postedAt: feedbackDate(7),
+    })
+    .run();
+
+  db.insert(schema.courseRatingPrivateComments)
+    .values({
+      courseId: typescriptCourseId,
+      userId: emma.id,
+      instructorId: instructor1.id,
+      body: "Could you add a worked solution to the generics quiz? I'd like to compare it with my approach.",
+      sentAt: feedbackDate(8),
+    })
+    .run();
+
+  db.insert(schema.courseFeedbackMessages)
+    .values([
+      {
+        id: "seed-typescript-site-discussion",
+        courseId: typescriptCourseId,
+        authorId: james.id,
+        authorRole: UserRole.Student,
+        audience: "site",
+        body: "If you already know JavaScript, the first module is a good way to get started with types.",
+        postedAt: feedbackDate(6),
+      },
+      {
+        id: "seed-typescript-admin-reply",
+        courseId: typescriptCourseId,
+        authorId: admin.id,
+        authorRole: UserRole.Admin,
+        parentId: "seed-typescript-site-discussion",
+        audience: "site",
+        body: "Thanks for sharing what helped you get started.",
+        postedAt: feedbackDate(5),
+      },
+      {
+        id: "seed-typescript-class-discussion",
+        courseId: typescriptCourseId,
+        authorId: instructor1.id,
+        authorRole: UserRole.Instructor,
+        audience: "enrolled",
+        body: "Which practice exercise should we walk through together?",
+        postedAt: feedbackDate(5),
+      },
+      {
+        id: "seed-typescript-student-reply",
+        courseId: typescriptCourseId,
+        authorId: sophia.id,
+        authorRole: UserRole.Student,
+        parentId: "seed-typescript-class-discussion",
+        audience: "enrolled",
+        body: "I'd like to walk through the narrowing exercise.",
+        postedAt: feedbackDate(4),
+      },
+      {
+        id: "seed-typescript-instructor-message",
+        courseId: typescriptCourseId,
+        authorId: sophia.id,
+        authorRole: UserRole.Student,
+        audience: "instructor",
+        instructorId: instructor1.id,
+        body: "Could you suggest a small TypeScript project for someone who has just finished the first lesson?",
+        postedAt: feedbackDate(3),
+      },
+      {
+        id: "seed-typescript-private-rating-comment",
+        courseId: typescriptCourseId,
+        authorId: olivia.id,
+        authorRole: UserRole.Student,
+        ratingUserId: olivia.id,
+        audience: "admins",
+        reportedInstructorId: instructor1.id,
+        body: "Could the site explain where students can find help with course access?",
+        postedAt: feedbackDate(2),
+      },
+      {
+        id: "seed-typescript-admin-message",
+        courseId: typescriptCourseId,
+        authorId: liam.id,
+        authorRole: UserRole.Student,
+        audience: "admins",
+        reportedInstructorId: instructor1.id,
+        body: "Could the course catalog show the prerequisites before I enroll?",
+        postedAt: feedbackDate(1),
+      },
+    ])
+    .run();
+
+  console.log("Created 5 course ratings and sample feedback for all four audiences.");
+
   // ─── Lesson Progress ───
 
   // Helper to mark lessons as complete
@@ -1744,4 +1880,13 @@ You've completed the Building REST APIs course. You now have the skills to build
   console.log("  Teams: 1 (with 5 coupons)");
 }
 
-seed().catch(console.error);
+try {
+  console.log("Seeding database...");
+  resetDatabase();
+  sqlite.transaction(seedData)();
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  sqlite.close();
+}

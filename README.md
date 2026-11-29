@@ -36,6 +36,18 @@ npm run dev
 
 The app will be running at `http://localhost:5173`.
 
+`npm run db:seed` replaces the contents of the local `data.db` with sample data. Back up the file first if you want to keep your ratings, comments, or course progress.
+
+Open **Introduction to TypeScript** to try the seeded rating and feedback examples. The course starts at 4.0 stars from 3 ratings. Use the development user switcher or sign in with one of these accounts.
+
+| Sample account | What to try |
+| --- | --- |
+| `emma.wilson@student.dev` | Edit an existing rating with an anonymous class-only comment and a separate instructor note. |
+| `sophia.davis@student.dev` | Leave a first rating and review a private message in Sent feedback. |
+| `liam.thompson@student.dev` | View signed-in feedback as a student outside the class and review a private report in Sent feedback. |
+| `sarah.chen@ralph.dev` | Read private feedback for Introduction to TypeScript in the instructor area. |
+| `alex.rivera@ralph.dev` | Read the sample reports in the admin Private reports inbox. |
+
 ## Scripts
 
 | Command                     | Description                            |
@@ -46,7 +58,7 @@ The app will be running at `http://localhost:5173`.
 | `npm run test:watch`           | Run tests in watch mode                |
 | `npm run typecheck`            | Type-check the project                 |
 | `npm run db:migrate`           | Run database migrations                |
-| `npm run db:seed`              | Seed the database                      |
+| `npm run db:seed`              | Reset the local database to sample data |
 | `npm run reset <slug>`         | Reset your repo to a lesson checkpoint |
 | `npm run cherry-pick <slug>`   | Cherry-pick a lesson's solution        |
 
