@@ -10,7 +10,11 @@ import {
 import { setCurrentUserId } from "~/lib/session";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import { loader as loadEditor } from "./api.course-rating-editor";
-import { action as saveFeedback, loader as loadCourse } from "./courses.$slug";
+import {
+  action as saveFeedback,
+  headers as courseHeaders,
+  loader as loadCourse,
+} from "./courses.$slug";
 
 let testDb: ReturnType<typeof createTestDb>;
 let base: ReturnType<typeof seedBaseData>;
@@ -86,13 +90,119 @@ beforeEach(() => {
 });
 
 describe("course feedback overview and editor routes", () => {
+  it("filters discussion messages and replies by audience before serializing the overview", async () => {
+    const unenrolled = testDb
+      .insert(users)
+      .values({
+        name: "Not enrolled",
+        email: "course-visitor@example.test",
+        role: UserRole.Student,
+      })
+      .returning()
+      .get();
+    const send = {
+      intent: "course-comment",
+      audience: "site",
+      body: "Visible to everybody signed in",
+    };
+
+    await expect(save(null, send)).resolves.toMatchObject({
+      init: { status: 401 },
+    });
+    await expect(save(unenrolled.id, send)).resolves.toMatchObject({
+      init: { status: 403 },
+    });
+    await expect(save(base.user.id, send)).resolves.toMatchObject({
+      data: { message: "Your comment was posted." },
+    });
+    await expect(
+      save(base.user.id, {
+        ...send,
+        audience: "enrolled",
+        body: "Enrolled discussion",
+      })
+    ).resolves.toMatchObject({ data: { message: "Your comment was posted." } });
+    await expect(
+      save(unenrolled.id, {
+        ...send,
+        audience: "admins",
+        body: "Admins investigate this report",
+      })
+    ).resolves.toMatchObject({
+      data: { message: "Your comment was sent privately to site admins." },
+    });
+    await expect(
+      save(base.user.id, {
+        ...send,
+        audience: "instructor",
+        recipientId: String(otherStudentId),
+        body: "Stale instructor",
+      })
+    ).resolves.toMatchObject({ init: { status: 409 } });
+    await expect(
+      save(base.user.id, {
+        ...send,
+        audience: "instructor",
+        recipientId: String(base.instructor.id),
+        body: "Private instructor message",
+      })
+    ).resolves.toMatchObject({
+      data: {
+        message: "Your comment was sent privately to the assigned instructor.",
+      },
+    });
+
+    const enrolled = (await overview(otherStudentId)).audienceThreads.find(
+      (thread) => thread.audience === "enrolled"
+    )!;
+    const reply = { ...send, parentId: enrolled.id, body: "Enrolled reply" };
+    await expect(save(otherStudentId, reply)).resolves.toMatchObject({
+      init: { status: 400 },
+    });
+    await expect(
+      save(otherStudentId, { ...reply, audience: "enrolled" })
+    ).resolves.toMatchObject({ data: { message: "Your reply was posted." } });
+    const discussion = (await overview(base.instructor.id)).audienceThreads;
+    expect(discussion).toHaveLength(2);
+    expect(discussion.find(({ id }) => id === enrolled.id)?.replies).toEqual([
+      expect.objectContaining({ body: "Enrolled reply" }),
+    ]);
+    expect((await overview(null)).audienceThreads).toEqual([]);
+    expect((await overview(unenrolled.id)).audienceThreads).toEqual([
+      expect.objectContaining({ body: send.body, replies: [] }),
+    ]);
+    for (const viewer of [
+      null,
+      unenrolled.id,
+      otherStudentId,
+      base.instructor.id,
+    ]) {
+      const response = JSON.stringify(await overview(viewer));
+      expect(response).not.toContain("Admins investigate this report");
+      expect(response).not.toContain("Private instructor message");
+    }
+    expect(courseHeaders()).toEqual({
+      "Cache-Control": "private, no-store",
+      Vary: "Cookie",
+    });
+
+    const hide = { intent: "hide-course-comment", feedbackId: enrolled.id };
+    await expect(save(base.user.id, hide)).resolves.toMatchObject({
+      init: { status: 403 },
+    });
+    await expect(save(base.instructor.id, hide)).resolves.toMatchObject({
+      data: { message: expect.stringContaining("was hidden") },
+    });
+    expect((await overview(otherStudentId)).audienceThreads).toHaveLength(1);
+  });
+
   it("publishes named staff replies through the course action and enforces its role checks", async () => {
     await save(base.user.id, {
       rating: "4",
       publicAction: "save",
       publicComment: "Helpful course",
     });
-    const { id } = (await overview(null)).publicFeedback.entries[0];
+    const { id } = (await overview(otherStudentId)).publicFeedback.entries[0];
     const reply = {
       intent: "reply",
       feedbackId: id,
@@ -121,7 +231,7 @@ describe("course feedback overview and editor routes", () => {
     ).resolves.toMatchObject({
       data: { message: expect.stringContaining("was posted") },
     });
-    const publicCourse = await overview(null);
+    const publicCourse = await overview(otherStudentId);
     expect(publicCourse.staffFeedbackRole).toBeNull();
     expect(publicCourse.publicReplies).toEqual(
       expect.arrayContaining([
@@ -147,7 +257,8 @@ describe("course feedback overview and editor routes", () => {
     await expect(save(base.instructor.id, hide)).resolves.toMatchObject({
       data: { message: expect.stringContaining("was hidden") },
     });
-    expect((await overview(null)).publicReplies).toHaveLength(1);
+    expect((await overview(otherStudentId)).publicReplies).toHaveLength(1);
+    expect((await overview(null)).publicReplies).toHaveLength(0);
   });
 
   it("keeps the anonymous author and private comment out of the course response", async () => {
@@ -165,9 +276,9 @@ describe("course feedback overview and editor routes", () => {
       data: { saved: ["stars", "public", "attribution", "private"] },
     });
 
-    for (const userId of [null, base.user.id, otherStudentId]) {
+    for (const userId of [base.user.id, otherStudentId]) {
       const response = await overview(userId);
-      expect(response.publicFeedback.entries).toEqual([
+      expect(response.publicFeedback.entries).toMatchObject([
         {
           id: expect.any(String),
           rating: 5,
@@ -180,6 +291,9 @@ describe("course feedback overview and editor routes", () => {
         base.user.name
       );
     }
+    expect(JSON.stringify(await overview(null))).not.toContain(
+      "Public course feedback"
+    );
 
     await expect(editor(null)).resolves.toMatchObject({
       init: { status: 401 },
@@ -228,9 +342,9 @@ describe("course feedback overview and editor routes", () => {
     });
     const response = await overview(null);
     expect(response.ratingSummary).toEqual({ average: 3, count: 1 });
-    expect(response.publicFeedback.entries).toMatchObject([
-      { rating: 3, body: null },
-    ]);
+    expect(
+      (await overview(otherStudentId)).publicFeedback.entries
+    ).toMatchObject([{ rating: 3, body: null }]);
   });
 
   it("leaves a saved student's comments removable after archiving", async () => {

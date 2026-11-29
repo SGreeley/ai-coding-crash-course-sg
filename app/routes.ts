@@ -42,12 +42,14 @@ export default [
       "routes/instructor.$courseId.private-feedback.tsx"
     ),
     route("admin/users", "routes/admin.users.tsx"),
+    route("admin/feedback", "routes/admin.feedback.tsx"),
     route("admin/courses", "routes/admin.courses.tsx"),
     route(
       "admin/courses/:courseId/feedback",
       "routes/admin.courses.$courseId.feedback.tsx"
     ),
     route("admin/categories", "routes/admin.categories.tsx"),
+    route("feedback/sent", "routes/feedback.sent.tsx"),
     route("settings", "routes/settings.tsx"),
     route("team", "routes/team.tsx"),
     route("redeem/:code", "routes/redeem.$code.tsx"),

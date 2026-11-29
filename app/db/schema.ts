@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
-import { check, foreignKey, index, primaryKey, sqliteTable, text, integer, real, unique } from "drizzle-orm/sqlite-core";
+import { type AnySQLiteColumn, check, foreignKey, index, primaryKey, sqliteTable, text, integer, real, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
+import type { CourseFeedbackAudience } from "~/lib/course-feedback";
 
 export enum UserRole {
   Student = "student",
@@ -99,6 +100,7 @@ export const courseRatingPublications = sqliteTable(
     userId: integer("user_id").notNull(),
     id: text("id").notNull(),
     body: text("body"),
+    audience: text("audience", { enum: ["site", "enrolled"] }).notNull().default("site"),
     showName: integer("show_name", { mode: "boolean" }).notNull().default(false),
     publishedAt: integer("published_at").notNull(),
     hiddenAt: integer("hidden_at"),
@@ -150,6 +152,33 @@ export const courseRatingPrivateComments = sqliteTable(
       foreignColumns: [courseRatings.courseId, courseRatings.userId],
     }).onDelete("cascade"),
     index("course_rating_private_recipient").on(table.courseId, table.instructorId),
+  ]
+);
+
+export const courseFeedbackMessages = sqliteTable(
+  "course_feedback_messages",
+  {
+    id: text("id").primaryKey(),
+    courseId: integer("course_id").notNull().references(() => courses.id, { onDelete: "cascade" }),
+    authorId: integer("author_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    authorRole: text("author_role").notNull().$type<UserRole>(),
+    parentId: text("parent_id").references((): AnySQLiteColumn => courseFeedbackMessages.id, { onDelete: "cascade" }),
+    ratingUserId: integer("rating_user_id"),
+    audience: text("audience").notNull().$type<CourseFeedbackAudience>(),
+    instructorId: integer("instructor_id").references(() => users.id),
+    reportedInstructorId: integer("reported_instructor_id").references(() => users.id, { onDelete: "set null" }),
+    body: text("body").notNull(),
+    postedAt: integer("posted_at").notNull(),
+    hiddenAt: integer("hidden_at"),
+  },
+  (table) => [
+    foreignKey({ columns: [table.courseId, table.ratingUserId], foreignColumns: [courseRatings.courseId, courseRatings.userId] }).onDelete("cascade"),
+    uniqueIndex("course_feedback_rating_comment").on(table.courseId, table.ratingUserId),
+    index("course_feedback_audience").on(table.audience, table.courseId, table.postedAt),
+    index("course_feedback_parent").on(table.parentId, table.postedAt),
+    check("course_feedback_audience_values", sql`${table.audience} in ('site', 'enrolled', 'instructor', 'admins')`),
+    check("course_feedback_instructor_recipient", sql`(${table.audience} = 'instructor') = (${table.instructorId} is not null)`),
+    check("course_feedback_rating_audience", sql`${table.ratingUserId} is null or (${table.ratingUserId} = ${table.authorId} and ${table.parentId} is null and ${table.audience} in ('instructor', 'admins'))`),
   ]
 );
 

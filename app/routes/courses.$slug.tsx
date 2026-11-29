@@ -45,11 +45,21 @@ import { resolveCountry } from "~/lib/country.server";
 import { calculatePppPrice, getCountryTierInfo } from "~/lib/ppp";
 import { CourseRatingSummary } from "~/components/course-rating-summary";
 import { CourseRatingDialog } from "~/components/course-rating-dialog";
+import {
+  CourseAudienceComposer,
+  CourseAudienceThreads,
+} from "~/components/course-audience-feedback";
 import { CourseFeedbackRole } from "~/components/course-feedback-role";
 import { RatingCommentMarkdown } from "~/components/rating-comment-markdown";
 import { Textarea } from "~/components/ui/textarea";
-import { countRatingComment, MAX_RATING_COMMENT_LENGTH, parseCourseFeedback } from "~/lib/course-feedback";
-import type { CourseFeedbackFailure } from "~/lib/course-feedback";
+import {
+  countRatingComment,
+  COURSE_FEEDBACK_AUDIENCE_LABELS,
+  isCourseFeedbackAudience,
+  MAX_RATING_COMMENT_LENGTH,
+  parseCourseFeedback,
+  type CourseFeedbackFailure,
+} from "~/lib/course-feedback";
 import {
   canRateCourse,
   getCourseFeedbackStaffRole,
@@ -62,8 +72,23 @@ import {
   postPublicFeedbackReply,
   saveCourseFeedback,
 } from "~/services/courseRatingService";
+import {
+  canPostCourseAudienceFeedback,
+  getCourseAudienceThreads,
+  hideCourseAudienceMessage,
+  saveCourseAudienceMessage,
+} from "~/services/courseAudienceFeedbackService";
 
 const feedbackPageParam = "feedbackPage";
+const feedbackHeaders = {
+  "Cache-Control": "private, no-store",
+  Vary: "Cookie",
+};
+const feedbackIdPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
+export function headers() {
+  return feedbackHeaders;
+}
 
 export function meta({ loaderData }: Route.MetaArgs) {
   const title = loaderData?.course?.title ?? "Course";
@@ -88,7 +113,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
   const lessonCount = getLessonCountForCourse(course.id);
   const currentUserId = await getCurrentUserId(request);
-  const canRate = currentUserId !== null && canRateCourse(currentUserId, course);
+  const canRate =
+    currentUserId !== null && canRateCourse(currentUserId, course);
 
   let enrolled = false;
   let progress = 0;
@@ -125,13 +151,22 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     : courseWithDetails.price;
   const tierInfo = getCountryTierInfo(country);
 
-  const requestedPage = Number(new URL(request.url).searchParams.get(feedbackPageParam));
-  const feedbackPage = Number.isSafeInteger(requestedPage) && requestedPage > 1
-    && requestedPage <= Math.floor(Number.MAX_SAFE_INTEGER / 10)
-    ? requestedPage
-    : 1;
+  const requestedPage = Number(
+    new URL(request.url).searchParams.get(feedbackPageParam)
+  );
+  const feedbackPage =
+    Number.isSafeInteger(requestedPage) &&
+    requestedPage > 1 &&
+    requestedPage <= Math.floor(Number.MAX_SAFE_INTEGER / 10)
+      ? requestedPage
+      : 1;
 
-  const publicFeedback = getPublicCourseFeedback(course.id, feedbackPage);
+  const publicFeedback = getPublicCourseFeedback(
+    course.id,
+    feedbackPage,
+    currentUserId
+  );
+  const staffFeedbackRole = getCourseFeedbackStaffRole(currentUserId, course);
   return {
     course: courseWithDetails,
     salesCopyHtml,
@@ -142,18 +177,25 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     nextLessonId,
     currentUserId,
     canRate,
-    myRating: currentUserId === null ? null : getUserCourseRating(currentUserId, course.id),
+    myRating:
+      currentUserId === null
+        ? null
+        : getUserCourseRating(currentUserId, course.id),
     publicFeedback,
-    publicReplies: getPublicFeedbackReplies(course.id, publicFeedback.entries.map((entry) => entry.id)),
-    staffFeedbackRole: getCourseFeedbackStaffRole(currentUserId, course),
+    publicReplies: getPublicFeedbackReplies(
+      course.id,
+      publicFeedback.entries.map((entry) => entry.id),
+      currentUserId
+    ),
+    audienceThreads: getCourseAudienceThreads(course.id, currentUserId),
+    canPostComment: canPostCourseAudienceFeedback(course, currentUserId),
+    staffFeedbackRole,
     feedbackPage,
     ratingSummary: getCourseRatingSummaries([course.id]).get(course.id),
     pppPrice,
     tierInfo,
   };
 }
-
-const feedbackActionHeaders = { "Cache-Control": "private, no-store" };
 
 function feedbackActionError(
   error: string,
@@ -162,7 +204,7 @@ function feedbackActionError(
 ) {
   return data(
     { error, field, conflict: status === 409 },
-    { status, headers: feedbackActionHeaders }
+    { status, headers: feedbackHeaders }
   );
 }
 
@@ -192,10 +234,67 @@ export async function action({ params, request }: Route.ActionArgs) {
     );
   }
   const intent = formData.get("intent");
+  if (formData.getAll("intent").length > 1) {
+    return feedbackActionError("Choose one feedback action.", 400);
+  }
+  if (intent === "course-comment") {
+    if (
+      ["body", "audience", "recipientId", "parentId"].some(
+        (field) => formData.getAll(field).length > 1
+      )
+    ) {
+      return feedbackActionError("Choose one comment and audience.", 400);
+    }
+    const body = formData.get("body");
+    const audience = formData.get("audience");
+    const parentId = formData.get("parentId");
+    const recipient = formData.get("recipientId");
+    if (typeof body !== "string" || !isCourseFeedbackAudience(audience)) {
+      return feedbackActionError(
+        "Enter a comment and choose its audience.",
+        400
+      );
+    }
+    if (
+      parentId !== null &&
+      (typeof parentId !== "string" || !feedbackIdPattern.test(parentId))
+    ) {
+      return feedbackActionError("Choose a valid comment to reply to.", 400);
+    }
+    if (
+      recipient !== null &&
+      (typeof recipient !== "string" ||
+        !/^[1-9]\d*$/.test(recipient) ||
+        !Number.isSafeInteger(Number(recipient)))
+    ) {
+      return feedbackActionError("Review the private feedback recipient.", 400);
+    }
+    const result = saveCourseAudienceMessage(course.id, userId, {
+      body,
+      audience,
+      parentId: parentId ?? undefined,
+      recipientId: recipient === null ? undefined : Number(recipient),
+    });
+    if (!result.ok) return feedbackActionError(result.error, result.status);
+    return data(
+      {
+        message:
+          audience === "admins"
+            ? "Your comment was sent privately to site admins."
+            : audience === "instructor"
+              ? "Your comment was sent privately to the assigned instructor."
+              : parentId
+                ? "Your reply was posted."
+                : "Your comment was posted.",
+      },
+      { headers: feedbackHeaders }
+    );
+  }
   if (
     intent === "reply" ||
     intent === "hide-entry" ||
-    intent === "hide-reply"
+    intent === "hide-reply" ||
+    intent === "hide-course-comment"
   ) {
     if (!getCourseFeedbackStaffRole(userId, course)) {
       return feedbackActionError(
@@ -204,10 +303,7 @@ export async function action({ params, request }: Route.ActionArgs) {
       );
     }
     const id = formData.get("feedbackId");
-    if (
-      typeof id !== "string" ||
-      !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
-    ) {
+    if (typeof id !== "string" || !feedbackIdPattern.test(id)) {
       return feedbackActionError("Choose a valid feedback entry.", 400);
     }
     if (intent === "reply") {
@@ -231,17 +327,21 @@ export async function action({ params, request }: Route.ActionArgs) {
           404
         );
       return data(
-        { message: `Your public reply for ${course.title} was posted.` },
-        { headers: feedbackActionHeaders }
+        { message: `Your reply for ${course.title} was posted.` },
+        { headers: feedbackHeaders }
       );
     }
-    const hide =
-      intent === "hide-entry" ? hidePublicFeedback : hidePublicFeedbackReply;
-    if (!hide(course.id, id, userId))
+    const hidden =
+      intent === "hide-course-comment"
+        ? hideCourseAudienceMessage(course.id, userId, id)
+        : (intent === "hide-entry"
+            ? hidePublicFeedback
+            : hidePublicFeedbackReply)(course.id, id, userId);
+    if (!hidden)
       return feedbackActionError("This post could not be hidden.", 404);
     return data(
-      { message: `Public feedback for ${course.title} was hidden.` },
-      { headers: feedbackActionHeaders }
+      { message: `Course feedback for ${course.title} was hidden.` },
+      { headers: feedbackHeaders }
     );
   }
   const parsed = parseCourseFeedback(formData);
@@ -253,7 +353,7 @@ export async function action({ params, request }: Route.ActionArgs) {
   if (!result.ok) {
     return feedbackActionError(result.error, result.status, result.field);
   }
-  return data({ saved: result.saved }, { headers: feedbackActionHeaders });
+  return data({ saved: result.saved }, { headers: feedbackHeaders });
 }
 
 export function HydrateFallback() {
@@ -321,6 +421,8 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
     myRating,
     publicFeedback,
     publicReplies,
+    audienceThreads,
+    canPostComment,
     staffFeedbackRole,
     feedbackPage,
     ratingSummary,
@@ -484,14 +586,30 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
             Course feedback
           </h2>
           {published && <CourseRatingSummary summary={ratingSummary} />}
-          {(canRate || myRating !== null) && (
-            <CourseRatingDialog
-              key={`${course.id}:${currentUserId}`}
-              title={course.title}
-              slug={course.slug}
-              rating={myRating}
-            />
-          )}
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+            {(canRate || myRating !== null) && (
+              <CourseRatingDialog
+                key={`${course.id}:${currentUserId}`}
+                title={course.title}
+                slug={course.slug}
+                rating={myRating}
+              />
+            )}
+            {published && canPostComment && (
+              <CourseAudienceComposer
+                title={course.title}
+                actionPath={`/courses/${encodeURIComponent(course.slug)}`}
+                instructorId={course.instructorId}
+                instructorName={course.instructorName}
+                canParticipate={enrolled || staffFeedbackRole !== null}
+              />
+            )}
+            {currentUserId !== null && (
+              <Link to="/feedback/sent" className="text-sm underline">
+                View your sent feedback
+              </Link>
+            )}
+          </div>
           {published && (
             <PublicCourseFeedback
               title={course.title}
@@ -499,6 +617,13 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
               searchParams={searchParams}
               replies={publicReplies}
               staffRole={staffFeedbackRole}
+              audienceThreads={audienceThreads}
+              canPostComment={canPostComment}
+              canParticipate={enrolled || staffFeedbackRole !== null}
+              actionPath={`/courses/${encodeURIComponent(course.slug)}`}
+              instructorId={course.instructorId}
+              instructorName={course.instructorName}
+              signedIn={currentUserId !== null}
               focusFeedbackHeading={() => feedbackHeading.current?.focus()}
               {...publicFeedback}
             />
@@ -641,6 +766,13 @@ function PublicCourseFeedback({
   hasNext,
   replies,
   staffRole,
+  audienceThreads,
+  canPostComment,
+  canParticipate,
+  actionPath,
+  instructorId,
+  instructorName,
+  signedIn,
   focusFeedbackHeading,
 }: ReturnType<typeof getPublicCourseFeedback> & {
   title: string;
@@ -648,13 +780,20 @@ function PublicCourseFeedback({
   searchParams: URLSearchParams;
   replies: ReturnType<typeof getPublicFeedbackReplies>;
   staffRole: UserRole.Admin | UserRole.Instructor | null;
+  audienceThreads: ReturnType<typeof getCourseAudienceThreads>;
+  canPostComment: boolean;
+  canParticipate: boolean;
+  actionPath: string;
+  instructorId: number;
+  instructorName: string;
+  signedIn: boolean;
   focusFeedbackHeading: () => void;
 }) {
   const moderation = useFetcher<typeof action>();
   const [target, setTarget] = useState<{
     id: string;
     name: string;
-    intent: "hide-entry" | "hide-reply";
+    intent: "hide-entry" | "hide-reply" | "hide-course-comment";
   } | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -676,9 +815,14 @@ function PublicCourseFeedback({
   function hideButton(
     id: string,
     name: string,
-    intent: "hide-entry" | "hide-reply"
+    intent: "hide-entry" | "hide-reply" | "hide-course-comment"
   ) {
-    const label = intent === "hide-entry" ? "Hide public entry" : "Hide reply";
+    const label =
+      intent === "hide-entry"
+        ? "Hide rating entry"
+        : intent === "hide-reply"
+          ? "Hide reply"
+          : "Hide comment";
     return (
       <Button
         type="button"
@@ -721,7 +865,14 @@ function PublicCourseFeedback({
                   </h3>
                   <CourseFeedbackRole role={UserRole.Student} />
                 </header>
-                <p>{entry.rating} out of 5 stars</p>
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <p>{entry.rating} out of 5 stars</p>
+                  {entry.body && (
+                    <p className="text-sm text-muted-foreground">
+                      {COURSE_FEEDBACK_AUDIENCE_LABELS[entry.audience]}
+                    </p>
+                  )}
+                </div>
                 {entry.body && <RatingCommentMarkdown body={entry.body} />}
                 <PublicFeedbackReplies
                   replies={replies.filter(
@@ -738,6 +889,7 @@ function PublicCourseFeedback({
                     entryId={entry.id}
                     title={title}
                     author={entry.authorName ?? "Anonymous enrolled student"}
+                    audience={entry.audience}
                   />
                 )}
                 {staffRole &&
@@ -752,11 +904,29 @@ function PublicCourseFeedback({
         </ul>
       ) : (
         <p className="text-sm text-muted-foreground">
-          {page === 1
-            ? "No public feedback yet."
-            : "No public feedback on this page."}
+          {!signedIn ? (
+            <Link
+              className="font-medium text-primary underline underline-offset-4"
+              to={`/login?redirectTo=${encodeURIComponent(actionPath + "#course-feedback")}`}
+            >
+              Sign in to read course comments
+            </Link>
+          ) : page === 1
+              ? "No visible rating comments yet."
+              : "No public feedback on this page."}
         </p>
       )}
+      <CourseAudienceThreads
+        title={title}
+        actionPath={actionPath}
+        instructorId={instructorId}
+        instructorName={instructorName}
+        canParticipate={canParticipate}
+        canPost={canPostComment && canParticipate}
+        canModerate={staffRole !== null}
+        threads={audienceThreads}
+        renderHide={(id, name) => hideButton(id, name, "hide-course-comment")}
+      />
       <AlertDialog.Root
         open={target !== null}
         onOpenChange={(open) => {
@@ -777,13 +947,15 @@ function PublicCourseFeedback({
             }}
           >
             <AlertDialog.Title className="text-lg font-semibold">
-              Hide public feedback for {title}?
+              Hide course feedback for {title}?
             </AlertDialog.Title>
             <AlertDialog.Description>
               Hide the{" "}
               {target?.intent === "hide-reply"
                 ? "reply"
-                : "rating entry and any replies"}{" "}
+                : target?.intent === "hide-entry"
+                  ? "rating entry and any replies"
+                  : "comment and any replies"}{" "}
               from {target?.name}. The course average will stay the same.
             </AlertDialog.Description>
             <p role="alert" className="text-sm text-destructive empty:m-0">
@@ -805,7 +977,7 @@ function PublicCourseFeedback({
                 </Button>
               </AlertDialog.Cancel>
               <Button type="submit" variant="destructive" aria-disabled={busy}>
-                {busy ? "Hiding…" : "Hide public feedback"}
+                {busy ? "Hiding…" : "Hide feedback"}
               </Button>
             </moderation.Form>
           </AlertDialog.Content>
@@ -862,10 +1034,12 @@ function PublicFeedbackReplyForm({
   entryId,
   title,
   author,
+  audience,
 }: {
   entryId: string;
   title: string;
   author: string;
+  audience: "site" | "enrolled";
 }) {
   const actionResult = useFetcher<typeof action>();
   const [draft, setDraft] = useState("");
@@ -902,7 +1076,7 @@ function PublicFeedbackReplyForm({
           aria-describedby={message ? `${fieldId}-posted` : undefined}
           className="w-fit cursor-pointer rounded font-medium focus-visible:outline-2"
         >
-          Reply publicly <span className="sr-only">to {author}</span>
+          Reply to comment <span className="sr-only">by {author}</span>
         </summary>
         <actionResult.Form
           method="post"
@@ -920,7 +1094,7 @@ function PublicFeedbackReplyForm({
           <input type="hidden" name="intent" value="reply" />
           <input type="hidden" name="feedbackId" value={entryId} />
           <label htmlFor={fieldId} className="font-medium">
-            Public reply for {title}
+            Reply for {title}
           </label>
           <Textarea
             id={fieldId}
@@ -933,7 +1107,8 @@ function PublicFeedbackReplyForm({
             required
           />
           <p id={`${fieldId}-help`} className="text-sm text-muted-foreground">
-            Your name and role appear with your reply. Markdown is supported.{" "}
+            Your name and role appear with your reply. Audience:{" "}
+            {COURSE_FEEDBACK_AUDIENCE_LABELS[audience]}. Markdown is supported.{" "}
             {length.toLocaleString("en-US")} of 5,000 characters.
           </p>
           {length > MAX_RATING_COMMENT_LENGTH && (

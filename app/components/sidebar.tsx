@@ -15,6 +15,7 @@ import {
   Sun,
   LogOut,
   Settings,
+  Inbox,
 } from "lucide-react";
 
 interface CurrentUser {
@@ -76,6 +77,12 @@ const navItems: NavItem[] = [
     label: "Manage Courses",
     to: "/admin/courses",
     icon: <Shield className="size-4" />,
+    roles: [UserRole.Admin],
+  },
+  {
+    label: "Private feedback reports",
+    to: "/admin/feedback",
+    icon: <Inbox className="size-4" aria-hidden="true" />,
     roles: [UserRole.Admin],
   },
   {

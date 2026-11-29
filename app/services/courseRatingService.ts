@@ -3,6 +3,7 @@ import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   courseRatingPrivateComments,
+  courseFeedbackMessages,
   courseRatingPublications,
   courseRatingReplies,
   courseRatings,
@@ -19,6 +20,7 @@ import {
   normalizeRatingComment,
 } from "~/lib/course-feedback";
 import { getCourseById } from "~/services/courseService";
+import { getSharedCourseFeedbackAudiences } from "~/services/courseAudienceFeedbackService";
 import { isUserEnrolled } from "~/services/enrollmentService";
 import { getUserById } from "~/services/userService";
 
@@ -94,22 +96,44 @@ export function saveCourseRating(
 }
 
 export function getOwnCourseFeedback(userId: number, courseId: number) {
+  const publication = db
+    .select({
+      body: courseRatingPublications.body,
+      showName: courseRatingPublications.showName,
+      audience: courseRatingPublications.audience,
+    })
+    .from(courseRatingPublications)
+    .where(
+      and(
+        eq(courseRatingPublications.courseId, courseId),
+        eq(courseRatingPublications.userId, userId)
+      )
+    )
+    .get();
+  const restricted = db
+    .select({
+      body: courseFeedbackMessages.body,
+      audience: courseFeedbackMessages.audience,
+      instructorId: courseFeedbackMessages.instructorId,
+    })
+    .from(courseFeedbackMessages)
+    .where(
+      and(
+        eq(courseFeedbackMessages.courseId, courseId),
+        eq(courseFeedbackMessages.ratingUserId, userId)
+      )
+    )
+    .get();
   return {
     rating: getUserCourseRating(userId, courseId),
-    publicEntry:
-      db
-        .select({
-          body: courseRatingPublications.body,
-          showName: courseRatingPublications.showName,
-        })
-        .from(courseRatingPublications)
-        .where(
-          and(
-            eq(courseRatingPublications.courseId, courseId),
-            eq(courseRatingPublications.userId, userId)
-          )
-        )
-        .get() ?? null,
+    publicEntry: publication
+      ? { body: publication.body, showName: publication.showName }
+      : null,
+    commentAudience:
+      restricted?.audience ?? publication?.audience ?? ("site" as const),
+    restrictedComment: restricted
+      ? { body: restricted.body, instructorId: restricted.instructorId }
+      : null,
     privateComment:
       db
         .select({
@@ -127,7 +151,8 @@ export function getOwnCourseFeedback(userId: number, courseId: number) {
   };
 }
 
-export type SavedFeedback = "stars" | "public" | "private" | "attribution";
+export type SavedFeedback =
+  "stars" | "public" | "private" | "attribution" | "restricted";
 
 export function saveCourseFeedback(
   userId: number,
@@ -162,7 +187,7 @@ export function saveCourseFeedback(
   }
   const publicComment = operations.publicComment;
   const privateComment = operations.privateComment;
-  const publicBody =
+  const primaryBody =
     publicComment?.action === "save" && publicComment.body.trim()
       ? normalizeRatingComment(publicComment.body)
       : undefined;
@@ -182,15 +207,27 @@ export function saveCourseFeedback(
         };
       }
       const current = getOwnCourseFeedback(userId, courseId);
+      const audience = operations.commentAudience ?? current.commentAudience;
+      const sharedAudience =
+        audience === "site" || audience === "enrolled" ? audience : undefined;
+      const publicBody = sharedAudience ? primaryBody : undefined;
+      const restrictedBody = sharedAudience ? undefined : primaryBody;
       const publishes = rating !== undefined || publicBody !== undefined;
       const changesAttribution =
         showName !== undefined && (publishes || current.publicEntry !== null);
       const removesPublic =
-        publicComment?.action === "remove" && current.publicEntry?.body != null;
+        current.publicEntry?.body != null &&
+        (publicComment?.action === "remove" || restrictedBody !== undefined);
+      const removesRestricted =
+        current.restrictedComment !== null &&
+        (publicComment?.action === "remove" || publicBody !== undefined);
       const removesPrivate =
         privateComment?.action === "remove" && current.privateComment !== null;
       if (
-        (publishes || privateBody !== undefined || changesAttribution) &&
+        (publishes ||
+          primaryBody !== undefined ||
+          privateBody !== undefined ||
+          changesAttribution) &&
         !canRateCourse(userId, course)
       ) {
         return {
@@ -216,13 +253,26 @@ export function saveCourseFeedback(
             "Confirm a public rating or comment before selecting public attribution.",
         };
       }
-      if (privateBody !== undefined && recipientId !== course.instructorId) {
+      const firstTargetsInstructor =
+        restrictedBody !== undefined && audience === "instructor";
+      if (firstTargetsInstructor && privateBody !== undefined) {
+        return {
+          ok: false,
+          status: 400,
+          error: "Choose which comment to send to the instructor.",
+          field: "publicComment",
+        };
+      }
+      if (
+        (privateBody !== undefined || firstTargetsInstructor) &&
+        recipientId !== course.instructorId
+      ) {
         return {
           ok: false,
           status: 409,
           error:
             "The instructor changed. Review the new recipient before sending your private comment.",
-          field: "privateComment",
+          field: firstTargetsInstructor ? "publicComment" : "privateComment",
         };
       }
 
@@ -240,12 +290,15 @@ export function saveCourseFeedback(
 
       if (publishes || changesAttribution || removesPublic) {
         const body = removesPublic ? null : publicBody;
+        const nextAudience =
+          publicBody !== undefined ? sharedAudience : undefined;
         db.insert(courseRatingPublications)
           .values({
             courseId,
             userId,
             id: randomUUID(),
             body,
+            audience: nextAudience,
             showName,
             publishedAt: Date.now(),
           })
@@ -256,6 +309,7 @@ export function saveCourseFeedback(
             ],
             set: {
               body: body === undefined ? courseRatingPublications.body : body,
+              audience: nextAudience ?? courseRatingPublications.audience,
               showName:
                 showName === undefined
                   ? courseRatingPublications.showName
@@ -263,11 +317,17 @@ export function saveCourseFeedback(
             },
           })
           .run();
-        if (body !== undefined) saved.push("public");
+        if (body !== undefined && restrictedBody === undefined)
+          saved.push("public");
         if (changesAttribution) saved.push("attribution");
       }
 
-      if (removesPublic) {
+      if (
+        removesPublic ||
+        (publicBody !== undefined &&
+          current.publicEntry?.body != null &&
+          audience !== current.commentAudience)
+      ) {
         const { id } = db
           .select({ id: courseRatingPublications.id })
           .from(courseRatingPublications)
@@ -287,6 +347,51 @@ export function saveCourseFeedback(
             )
           )
           .run();
+      }
+
+      const restrictedKey = and(
+        eq(courseFeedbackMessages.courseId, courseId),
+        eq(courseFeedbackMessages.ratingUserId, userId)
+      );
+      if (
+        restrictedBody !== undefined &&
+        (audience === "instructor" || audience === "admins")
+      ) {
+        const next = {
+          audience,
+          instructorId: audience === "instructor" ? course.instructorId : null,
+          reportedInstructorId:
+            audience === "admins" ? course.instructorId : null,
+          body: restrictedBody,
+          postedAt: Date.now(),
+        };
+        if (current.restrictedComment) {
+          db.update(courseFeedbackMessages)
+            .set({
+              ...next,
+              reportedInstructorId:
+                audience === "admins" && current.commentAudience === "admins"
+                  ? sql`coalesce(${courseFeedbackMessages.reportedInstructorId}, ${course.instructorId})`
+                  : next.reportedInstructorId,
+            })
+            .where(restrictedKey)
+            .run();
+        } else {
+          db.insert(courseFeedbackMessages)
+            .values({
+              ...next,
+              id: randomUUID(),
+              courseId,
+              authorId: userId,
+              authorRole: UserRole.Student,
+              ratingUserId: userId,
+            })
+            .run();
+        }
+        saved.push("restricted");
+      } else if (removesRestricted) {
+        db.delete(courseFeedbackMessages).where(restrictedKey).run();
+        if (publicBody === undefined) saved.push("restricted");
       }
 
       if (privateBody !== undefined) {
@@ -342,7 +447,14 @@ const publicationFields = {
   >`case when ${courseRatingPublications.showName} then ${users.name} else null end`,
 };
 
-export function getPublicCourseFeedback(courseId: number, page: number) {
+export function getPublicCourseFeedback(
+  courseId: number,
+  page: number,
+  viewerId: number | null
+) {
+  const audiences = getSharedCourseFeedbackAudiences(courseId, viewerId);
+  if (!audiences.length) return { entries: [], hasNext: false };
+  const canReadEnrolledComments = audiences.includes("enrolled");
   const offset =
     Number.isSafeInteger(page) &&
     page > 1 &&
@@ -350,7 +462,17 @@ export function getPublicCourseFeedback(courseId: number, page: number) {
       ? (page - 1) * PUBLIC_PAGE_SIZE
       : 0;
   const entries = db
-    .select(publicationFields)
+    .select({
+      ...publicationFields,
+      body: canReadEnrolledComments
+        ? courseRatingPublications.body
+        : sql<
+            string | null
+          >`case when ${courseRatingPublications.audience} = 'site' then ${courseRatingPublications.body} else null end`,
+      audience: canReadEnrolledComments
+        ? courseRatingPublications.audience
+        : sql<"site">`'site'`,
+    })
     .from(courseRatingPublications)
     .innerJoin(
       courseRatings,
@@ -383,9 +505,11 @@ export function getPublicCourseFeedback(courseId: number, page: number) {
 
 export function getPublicFeedbackReplies(
   courseId: number,
-  publicationIds: string[]
+  publicationIds: string[],
+  viewerId: number | null
 ) {
-  if (!publicationIds.length) return [];
+  const audiences = getSharedCourseFeedbackAudiences(courseId, viewerId);
+  if (!publicationIds.length || !audiences.length) return [];
   return db
     .select({
       id: courseRatingReplies.id,
@@ -406,6 +530,7 @@ export function getPublicFeedbackReplies(
         inArray(courseRatingReplies.publicationId, publicationIds),
         eq(courseRatingPublications.courseId, courseId),
         eq(courses.status, CourseStatus.Published),
+        inArray(courseRatingPublications.audience, audiences),
         isNull(courseRatingPublications.hiddenAt),
         sql`${courseRatingPublications.body} is not null`,
         isNull(courseRatingReplies.hiddenAt)

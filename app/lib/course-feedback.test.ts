@@ -54,4 +54,41 @@ describe("feedback form data", () => {
       field: "privateComment",
     });
   });
+
+  it("validates the audience and requires a recipient for either instructor comment", () => {
+    expect(
+      parse({
+        publicAction: "save",
+        publicComment: "Note",
+        commentAudience: "all",
+      })
+    ).toMatchObject({ ok: false, status: 400, field: "publicComment" });
+    expect(
+      parse({
+        publicAction: "save",
+        publicComment: "Note",
+        commentAudience: "instructor",
+      })
+    ).toMatchObject({ ok: false, status: 400, field: "publicComment" });
+    expect(
+      parse({
+        publicAction: "save",
+        publicComment: "  ",
+        commentAudience: "instructor",
+      })
+    ).toEqual({ ok: true, operations: {} });
+    expect(
+      parse({
+        publicAction: "save",
+        publicComment: "Note",
+        commentAudience: "admins",
+      })
+    ).toEqual({
+      ok: true,
+      operations: {
+        publicComment: { action: "save", body: "Note" },
+        commentAudience: "admins",
+      },
+    });
+  });
 });

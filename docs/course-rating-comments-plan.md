@@ -1,8 +1,17 @@
 # Course rating comments implementation plan
 
-Status — implemented on `dev`.
+Status — ratings, comments, staff replies, moderation, and audience controls implemented.
 
 The course app retains its email-only training sign-in. The feedback views enforce access by signed-in role and course assignment. A shared deployment needs verified sign-in before using this feature for confidential feedback.
+
+## Audience controls and feedback inboxes
+
+- Use four native radio choices with explicit review before posting. **Anyone signed in** covers all site accounts. **People enrolled in this course** covers enrolled students, the assigned instructor, and admins who moderate the course. **Only the instructor** sends to the assigned instructor. **Only site admins** sends to the admin inbox and excludes both the original and current instructor for that course, even if they have an admin account. The author can review what they sent.
+- Keep the rating and star average separate from comment visibility. Existing public comments become visible to signed-in accounts. Guest pages retain the aggregate. Students can change the audience of the first rating comment while preserving the existing optional, separate instructor note. Moving a rating comment out of a shared audience removes its previous public text and old replies in the same transaction. Keep anonymous student attribution for published ratings when selected.
+- Add course discussion and contact messages for enrolled students, assigned instructors, and admins without attaching stars. Signed-in users outside the course can contact site admins. Staff replies to a rating appear beneath the student comment with role badges. Staff can reply in shared discussion threads, and enrolled students can join enrolled-only discussions. Replies inherit the thread audience on the server.
+- Store public and enrolled rating comments with a visibility column. Store separately addressed comments and discussion messages in the feedback messages table, with an instructor recipient pinned at send time for instructor-only messages. Keep admin-only content out of course pages, course moderation, instructor inboxes and data responses. Attach private, no-store headers to feedback responses that depend on the signed-in viewer.
+- Keep confirmation before hiding a shared post or reply. Admins moderate across courses and instructors moderate their own course. Hiding a ratings entry leaves its stars in the average. Show Student, Instructor and Admin labels beside authors, and show audience labels on shared threads and at confirmation.
+- Test guests, enrolled and unenrolled students, assigned and unrelated instructors, and admins. Cover audience changes, instructor reassignment, reply inheritance, moderation, anonymous attribution, migration of existing comments and persistence after refresh. Verify the local production build with fixture data and keep Git changes local.
 
 ## Agreed behavior
 

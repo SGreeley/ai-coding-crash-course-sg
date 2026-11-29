@@ -6,27 +6,50 @@ import { RatingCommentMarkdown } from "~/components/rating-comment-markdown";
 import { Button } from "~/components/ui/button";
 import { Textarea } from "~/components/ui/textarea";
 import {
+  COURSE_FEEDBACK_AUDIENCE_LABELS,
+  COURSE_FEEDBACK_AUDIENCES,
   countRatingComment,
+  type CourseFeedbackAudience,
   MAX_RATING_COMMENT_LENGTH,
   normalizeRatingComment,
 } from "~/lib/course-feedback";
 import type { loader as editorLoader } from "~/routes/api.course-rating-editor";
 import type { action as saveFeedbackAction } from "~/routes/courses.$slug";
-import type { getOwnCourseFeedback } from "~/services/courseRatingService";
+import type {
+  getOwnCourseFeedback,
+  SavedFeedback as SavedChoice,
+} from "~/services/courseRatingService";
 
 const ratings = [1, 2, 3, 4, 5];
 
-type SavedFeedback = ReturnType<typeof getOwnCourseFeedback>;
+type OwnFeedback = ReturnType<typeof getOwnCourseFeedback>;
 type CommentAction = "save" | "remove";
 type Field = "rating" | "publicComment" | "privateComment";
 type Choice = "stars" | "public" | "private" | "attribution";
 
-const operationLabels: Record<Choice, string> = {
+const operationLabels: Record<SavedChoice, string> = {
   stars: "star rating",
   public: "public comment",
   private: "private comment",
+  restricted: "course comment",
   attribution: "public name preference",
 };
+
+function audienceDescription(
+  audience: CourseFeedbackAudience,
+  instructor: string
+) {
+  switch (audience) {
+    case "site":
+      return "Anyone signed in to the site can read this comment, including people who have not enrolled.";
+    case "enrolled":
+      return "People enrolled in the course, the assigned instructor, and site admins can read this comment.";
+    case "instructor":
+      return `You and ${instructor}, the assigned instructor, can read this comment. The instructor will see your name.`;
+    case "admins":
+      return "You and site admins can read this comment. The course instructor cannot see it. Admins will see your name.";
+  }
+}
 
 type CourseRatingDialogProps = {
   title: string;
@@ -87,7 +110,7 @@ function RatingDialogContent({
   onSaved,
 }: CourseRatingDialogProps & {
   restoreFocus: () => void;
-  onSaved: (saved: Choice[]) => void;
+  onSaved: (saved: SavedChoice[]) => void;
 }) {
   const editor = useFetcher<typeof editorLoader>();
   const load = editor.load;
@@ -140,7 +163,7 @@ function RatingDialogContent({
         </Dialog.Title>
         <Dialog.Description className="mt-2 mb-5 text-sm text-muted-foreground">
           {step === "edit"
-            ? "Leave a star rating and, if you wish, public or private feedback."
+            ? "Leave a star rating and choose who can read any comments you post."
             : "Select each change you want to save. You can return to editing before posting."}
         </Dialog.Description>
         {editorData && "feedback" in editorData && editorData.feedback ? (
@@ -198,16 +221,19 @@ function FeedbackFields({
   recipient: string;
   instructorId: number;
   refreshRecipient: () => Promise<void>;
-  initial: SavedFeedback;
+  initial: OwnFeedback;
   canRate: boolean;
   step: "edit" | "review";
   setStep: (step: "edit" | "review") => void;
   setSubmitting: (value: boolean) => void;
-  onSaved: (saved: Choice[]) => void;
+  onSaved: (saved: SavedChoice[]) => void;
 }) {
   const [rating, setRating] = useState(initial.rating);
-  const [publicDraft, setPublicDraft] = useState(
-    initial.publicEntry?.body ?? ""
+  const previousPublic =
+    initial.restrictedComment?.body ?? initial.publicEntry?.body ?? null;
+  const [publicDraft, setPublicDraft] = useState(previousPublic ?? "");
+  const [audience, setAudience] = useState<CourseFeedbackAudience>(
+    initial.commentAudience
   );
   const [privateDraft, setPrivateDraft] = useState(
     initial.privateComment?.body ?? ""
@@ -231,18 +257,27 @@ function FeedbackFields({
   const saving = save.state !== "idle";
   const publicBody = normalizeRatingComment(publicDraft);
   const privateBody = normalizeRatingComment(privateDraft);
-  const previousPublic = initial.publicEntry?.body ?? null;
   const previousPrivate = initial.privateComment?.body ?? null;
   const newRecipient =
     initial.privateComment != null &&
     initial.privateComment.instructorId !== instructorId;
+  const newCommentRecipient =
+    audience === "instructor" &&
+    initial.commentAudience === "instructor" &&
+    initial.restrictedComment != null &&
+    initial.restrictedComment.instructorId !== instructorId;
+  const commentIsPublic = audience === "site" || audience === "enrolled";
   const canConfirmStars =
     canRate &&
     rating !== null &&
     (rating !== initial.rating || !initial.publicEntry);
   const publicAction: CommentAction | undefined = removePublic
     ? "remove"
-    : canRate && publicBody.trim() && publicBody !== previousPublic
+    : canRate &&
+        publicBody.trim() &&
+        (publicBody !== previousPublic ||
+          audience !== initial.commentAudience ||
+          newCommentRecipient)
       ? "save"
       : undefined;
   const privateAction: CommentAction | undefined = removePrivate
@@ -270,13 +305,13 @@ function FeedbackFields({
     Boolean(
       initial.publicEntry ||
       confirmedStars ||
-      (confirmedPublic && publicAction === "save")
+      (confirmedPublic && publicAction === "save" && commentIsPublic)
     );
   const confirmedAttribution = canConfirmAttribution && confirmed.attribution;
   const publicScore = Boolean(
     initial.publicEntry ||
     confirmedStars ||
-    (confirmedPublic && publicAction === "save")
+    (confirmedPublic && publicAction === "save" && commentIsPublic)
   );
   const effectiveName = confirmedAttribution
     ? showName
@@ -323,9 +358,18 @@ function FeedbackFields({
     setConfirmed((old) => {
       const next = { ...old, [choice]: checked };
       if (
+        checked &&
+        audience === "instructor" &&
+        publicAction === "save" &&
+        privateAction === "save"
+      ) {
+        if (choice === "public") next.private = false;
+        if (choice === "private") next.public = false;
+      }
+      if (
         !initial.publicEntry &&
         !next.stars &&
-        !(next.public && publicAction === "save")
+        !(next.public && publicAction === "save" && commentIsPublic)
       ) {
         next.attribution = false;
       }
@@ -338,7 +382,8 @@ function FeedbackFields({
     if (
       submitting.current ||
       refreshing ||
-      (error?.conflict && confirmedPrivate)
+      (error?.conflict &&
+        (confirmedPrivate || (confirmedPublic && audience === "instructor")))
     )
       return;
     if (initial.rating === null && !confirmedStars) {
@@ -362,7 +407,12 @@ function FeedbackFields({
     if (confirmedStars) formData.set("rating", String(rating));
     if (confirmedPublic && publicAction) {
       formData.set("publicAction", publicAction);
-      if (publicAction === "save") formData.set("publicComment", publicBody);
+      if (publicAction === "save") {
+        formData.set("publicComment", publicBody);
+        formData.set("commentAudience", audience);
+        if (audience === "instructor")
+          formData.set("recipientId", String(reviewRecipient.id));
+      }
     }
     if (confirmedPrivate && privateAction) {
       formData.set("privateAction", privateAction);
@@ -414,10 +464,42 @@ function FeedbackFields({
             ))}
           </div>
         </fieldset>
+        <fieldset
+          disabled={!canRate || removePublic}
+          className="space-y-2"
+          aria-describedby="comment-audience-help"
+        >
+          <legend className="font-semibold">
+            Who can read your comment on {title}?
+          </legend>
+          <p
+            id="comment-audience-help"
+            className="text-sm text-muted-foreground"
+          >
+            {audienceDescription(audience, recipient)}
+          </p>
+          <div className="space-y-1">
+            {COURSE_FEEDBACK_AUDIENCES.map((choice) => (
+              <label key={choice} className="flex min-h-8 items-center gap-2">
+                <input
+                  type="radio"
+                  name="comment-audience"
+                  value={choice}
+                  checked={audience === choice}
+                  tabIndex={audience === choice ? 0 : -1}
+                  onChange={() => setAudience(choice)}
+                  className="size-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2"
+                />
+                {COURSE_FEEDBACK_AUDIENCE_LABELS[choice]}
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <CommentField
           id="public"
-          label={`Leave a public comment on ${title}`}
-          help="Anyone who can view this course can read the public comment. Markdown is supported."
+          label={`Leave a comment on ${title}`}
+          help="Markdown is supported."
+          removeLabel="Remove my saved course comment"
           value={publicDraft}
           setValue={setPublicDraft}
           canRate={canRate}
@@ -428,7 +510,7 @@ function FeedbackFields({
         />
         <CommentField
           id="private"
-          label={`Leave a private comment for the instructor of ${title}`}
+          label={`Leave an additional private comment for the instructor of ${title}`}
           help={`A comment you send can be read by you and ${recipient} while they are assigned to the course. The instructor will see your name. Markdown is supported.`}
           value={privateDraft}
           setValue={setPrivateDraft}
@@ -440,8 +522,15 @@ function FeedbackFields({
         />
         {newRecipient && (
           <p className="text-sm">
-            This comment was sent to a previous instructor. Confirm sending it
-            separately if you want {recipient} to receive it.
+            Your additional instructor comment was sent to a previous
+            instructor. Confirm sending it if you want {recipient} to receive
+            it.
+          </p>
+        )}
+        {newCommentRecipient && (
+          <p className="text-sm">
+            Your saved course comment was sent to a previous instructor. Confirm
+            sending it if you want {recipient} to receive it.
           </p>
         )}
         {canRate && (
@@ -477,9 +566,21 @@ function FeedbackFields({
           </ChoiceCheckbox>
         )}
       </section>
+      {audience === "instructor" &&
+        publicAction === "save" &&
+        privateAction === "save" && (
+          <p className="text-sm">
+            Confirm one instructor comment for this submission. Selecting either
+            confirmation clears the other.
+          </p>
+        )}
       <ReviewComment
         kind="public"
         title={title}
+        audienceMessage={audienceDescription(audience, reviewRecipient.name)}
+        audienceChanged={
+          previousPublic !== null && audience !== initial.commentAudience
+        }
         action={publicAction}
         body={publicAction === "save" ? publicBody : previousPublic}
         checked={Boolean(confirmed.public)}
@@ -503,8 +604,8 @@ function FeedbackFields({
         </h3>
         {publicScore && (
           <p>
-            Your score for {title} is part of public feedback even when it has
-            no public comment. Entries hidden by an admin stay hidden.
+            Signed-in readers can see your score for {title} even when your
+            comment has a smaller audience. Hidden entries stay hidden.
           </p>
         )}
         <p>
@@ -578,6 +679,7 @@ function CommentField({
   hasSavedBody,
   remove,
   setRemove,
+  removeLabel,
 }: {
   id: "public" | "private";
   label: string;
@@ -589,6 +691,7 @@ function CommentField({
   hasSavedBody: boolean;
   remove: boolean;
   setRemove: (value: boolean) => void;
+  removeLabel?: string;
 }) {
   const count = countRatingComment(value);
   const overLimit = count > MAX_RATING_COMMENT_LENGTH;
@@ -623,7 +726,7 @@ function CommentField({
       </p>
       {hasSavedBody && (
         <ChoiceCheckbox checked={remove} onChange={setRemove}>
-          Remove my saved {id} comment
+          {removeLabel ?? "Remove my additional instructor comment"}
         </ChoiceCheckbox>
       )}
     </div>
@@ -638,6 +741,8 @@ function ReviewComment({
   action,
   checked,
   onChange,
+  audienceMessage,
+  audienceChanged,
 }: {
   kind: "public" | "private";
   title: string;
@@ -646,8 +751,14 @@ function ReviewComment({
   action: CommentAction | undefined;
   checked: boolean;
   onChange: (checked: boolean) => void;
+  audienceMessage?: string;
+  audienceChanged?: boolean;
 }) {
   const heading = `review-${kind}-comment-heading`;
+  const label =
+    kind === "public" ? "course comment" : "additional instructor comment";
+  const audienceId = `${heading}-audience`;
+  const showAudience = action === "save" && Boolean(audienceMessage);
   const overLimit =
     action === "save" &&
     body !== null &&
@@ -655,8 +766,19 @@ function ReviewComment({
   return (
     <section aria-labelledby={heading} className="space-y-2">
       <h3 id={heading} className="font-semibold">
-        {kind === "public" ? "Public" : "Private"} comment for {title}
+        {kind === "public" ? "Course comment" : "Additional instructor comment"}{" "}
+        for {title}
       </h3>
+      {showAudience && (
+        <div id={audienceId} className="space-y-1">
+          <p>{audienceMessage}</p>
+          {audienceChanged && (
+            <p className="text-sm">
+              Saving this change moves the comment to this audience.
+            </p>
+          )}
+        </div>
+      )}
       {action === "save" && recipient && (
         <p>This comment will go to {recipient}.</p>
       )}
@@ -672,22 +794,24 @@ function ReviewComment({
       )}
       {overLimit ? (
         <p className="text-destructive">
-          Your {kind} comment exceeds 5,000 characters. Go back to shorten it or
-          submit your other changes.
+          Your {label} exceeds 5,000 characters. Go back to shorten it or submit
+          your other changes.
         </p>
       ) : action ? (
-        <ChoiceCheckbox checked={checked} onChange={onChange}>
+        <ChoiceCheckbox
+          checked={checked}
+          onChange={onChange}
+          describedBy={showAudience ? audienceId : undefined}
+        >
           {action === "remove"
-            ? `Confirm removing my ${kind} comment`
+            ? `Confirm removing my ${label}`
             : kind === "public"
-              ? "Confirm posting my public comment"
+              ? "Confirm saving my comment for the selected audience"
               : `Confirm sending my private comment to ${recipient}`}
         </ChoiceCheckbox>
       ) : (
         <p className="text-sm text-muted-foreground">
-          {body
-            ? `Keep the saved ${kind} comment.`
-            : `No ${kind} comment to post.`}
+          {body ? `Keep the saved ${label}.` : `No ${label} to post.`}
         </p>
       )}
     </section>
@@ -698,15 +822,18 @@ function ChoiceCheckbox({
   checked,
   onChange,
   children,
+  describedBy,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   children: ReactNode;
+  describedBy?: string;
 }) {
   return (
     <label className="flex min-h-8 items-start gap-2">
       <input
         type="checkbox"
+        aria-describedby={describedBy}
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
         className="mt-0.5 size-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2"

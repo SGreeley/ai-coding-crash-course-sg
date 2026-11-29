@@ -43,6 +43,13 @@
       "when": 1795931386496,
       "tag": "0005_course_rating_replies",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795932430107,
+      "tag": "0006_course_feedback_audiences",
+      "breakpoints": true
     }
   ]
 }

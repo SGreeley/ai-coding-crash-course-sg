@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  courseFeedbackMessages,
   courseRatingPrivateComments,
   courseRatingPublications,
   courseRatings,
+  courses,
   users,
   UserRole,
 } from "~/db/schema";
@@ -14,6 +17,14 @@ import {
   action as moderate,
   loader as loadModeration,
 } from "./admin.courses.$courseId.feedback";
+import {
+  headers as adminInboxHeaders,
+  loader as loadAdminInbox,
+} from "./admin.feedback";
+import {
+  headers as sentFeedbackHeaders,
+  loader as loadSentFeedback,
+} from "./feedback.sent";
 import {
   headers as instructorHeaders,
   loader as loadPrivateFeedback,
@@ -94,6 +105,123 @@ beforeEach(() => {
 });
 
 describe("course feedback staff routes", () => {
+  it("isolates admin reports, instructor messages, and author sent history", async () => {
+    const reportBody = "Please review this confidential issue.";
+    const instructorBody = "Please add lesson notes.";
+    const otherAuthorBody = "Separate request for assistance.";
+    const otherStudent = addUser("OtherStudent", UserRole.Student);
+    const common = {
+      courseId: base.course.id,
+      authorRole: UserRole.Student,
+      postedAt: 3,
+    };
+    testDb
+      .insert(courseFeedbackMessages)
+      .values([
+        {
+          ...common,
+          id: randomUUID(),
+          authorId: base.user.id,
+          audience: "admins",
+          reportedInstructorId: base.instructor.id,
+          body: reportBody,
+        },
+        {
+          ...common,
+          id: randomUUID(),
+          authorId: base.user.id,
+          audience: "instructor",
+          instructorId: base.instructor.id,
+          body: instructorBody,
+        },
+        {
+          ...common,
+          id: randomUUID(),
+          authorId: otherStudent,
+          audience: "admins",
+          reportedInstructorId: base.instructor.id,
+          body: otherAuthorBody,
+        },
+      ])
+      .run();
+
+    const getAdminInbox = async (userId: number | null) =>
+      loadAdminInbox({
+        ...(await staffRequest(userId, "/admin/feedback")),
+        params: {},
+      } as Parameters<typeof loadAdminInbox>[0]);
+    await expect(getAdminInbox(null)).rejects.toMatchObject({
+      init: { status: 401 },
+    });
+    for (const userId of [
+      base.user.id,
+      base.instructor.id,
+      unrelatedInstructorId,
+    ]) {
+      await expect(getAdminInbox(userId)).rejects.toMatchObject({
+        init: { status: 403 },
+      });
+    }
+    const adminInbox = await getAdminInbox(adminId);
+    expect(adminInbox.data.reports.map(({ body }) => body)).toEqual(
+      expect.arrayContaining([reportBody, otherAuthorBody])
+    );
+    expect(JSON.stringify(adminInbox.data)).not.toContain(instructorBody);
+    const instructorInbox = await loadPrivateFeedback(
+      (await staffRequest(
+        base.instructor.id,
+        `/instructor/${base.course.id}/private-feedback`
+      )) as Parameters<typeof loadPrivateFeedback>[0]
+    );
+    expect(instructorInbox.data.messages.map(({ body }) => body)).toEqual([
+      instructorBody,
+    ]);
+    expect(JSON.stringify(instructorInbox.data)).not.toContain(reportBody);
+
+    const getSent = async (userId: number | null) =>
+      loadSentFeedback({
+        ...(await staffRequest(userId, "/feedback/sent")),
+        params: {},
+      } as Parameters<typeof loadSentFeedback>[0]);
+    await expect(getSent(null)).rejects.toMatchObject({
+      init: { status: 401 },
+    });
+    const authorInbox = await getSent(base.user.id);
+    expect(authorInbox.data.messages.map(({ body }) => body)).toEqual(
+      expect.arrayContaining([reportBody, instructorBody])
+    );
+    expect(JSON.stringify(authorInbox.data)).not.toContain(otherAuthorBody);
+    const otherInbox = await getSent(otherStudent);
+    expect(JSON.stringify(otherInbox.data)).not.toContain(reportBody);
+    expect(JSON.stringify(otherInbox.data)).not.toContain(instructorBody);
+
+    for (const headers of [
+      adminInbox.init?.headers,
+      instructorInbox.init?.headers,
+      authorInbox.init?.headers,
+      adminInboxHeaders(),
+      sentFeedbackHeaders(),
+    ]) {
+      expect(new Headers(headers).get("Cache-Control")).toBe(
+        "private, no-store"
+      );
+    }
+
+    testDb
+      .update(users)
+      .set({ role: UserRole.Admin })
+      .where(eq(users.id, base.instructor.id))
+      .run();
+    expect((await getAdminInbox(base.instructor.id)).data.reports).toEqual([]);
+    testDb
+      .update(courses)
+      .set({ instructorId: adminId })
+      .where(eq(courses.id, base.course.id))
+      .run();
+    expect((await getAdminInbox(base.instructor.id)).data.reports).toEqual([]);
+    expect((await getAdminInbox(adminId)).data.reports).toEqual([]);
+  });
+
   it("sends the author's name and private text only to the assigned instructor with no-store", async () => {
     const path = `/instructor/${base.course.id}/private-feedback`;
     const get = async (userId: number | null) =>

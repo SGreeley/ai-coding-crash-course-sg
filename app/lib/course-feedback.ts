@@ -1,5 +1,29 @@
 export const MAX_RATING_COMMENT_LENGTH = 5000;
 
+export const COURSE_FEEDBACK_AUDIENCES = [
+  "site",
+  "enrolled",
+  "instructor",
+  "admins",
+] as const;
+export type CourseFeedbackAudience = (typeof COURSE_FEEDBACK_AUDIENCES)[number];
+
+export const COURSE_FEEDBACK_AUDIENCE_LABELS: Record<
+  CourseFeedbackAudience,
+  string
+> = {
+  site: "Anyone signed in",
+  enrolled: "People enrolled in this course",
+  instructor: "Only the instructor",
+  admins: "Only site admins",
+};
+
+export function isCourseFeedbackAudience(
+  value: unknown
+): value is CourseFeedbackAudience {
+  return COURSE_FEEDBACK_AUDIENCES.some((audience) => audience === value);
+}
+
 export function normalizeRatingComment(body: string) {
   return body.replace(/\r\n?/g, "\n");
 }
@@ -16,6 +40,7 @@ export type CourseFeedbackOperations = {
   privateComment?: CommentOperation;
   recipientId?: number;
   showName?: boolean;
+  commentAudience?: CourseFeedbackAudience;
 };
 
 export type CourseFeedbackFailure = {
@@ -36,6 +61,7 @@ export function parseCourseFeedback(
     "privateComment",
     "recipientId",
     "showName",
+    "commentAudience",
   ]) {
     if (formData.getAll(field).length > 1) {
       return {
@@ -90,7 +116,24 @@ export function parseCourseFeedback(
       operations[field] = { action, body: normalizeRatingComment(body) };
   }
 
-  if (operations.privateComment?.action === "save") {
+  const audience = formData.get("commentAudience");
+  if (audience !== null) {
+    if (!isCourseFeedbackAudience(audience)) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Choose a valid comment audience.",
+        field: "publicComment",
+      };
+    }
+    if (operations.publicComment?.action === "save")
+      operations.commentAudience = audience;
+  }
+
+  if (
+    operations.privateComment?.action === "save" ||
+    operations.commentAudience === "instructor"
+  ) {
     const recipientId = formData.get("recipientId");
     if (
       typeof recipientId !== "string" ||
@@ -101,7 +144,10 @@ export function parseCourseFeedback(
         ok: false,
         status: 400,
         error: "Review the private feedback recipient.",
-        field: "privateComment",
+        field:
+          operations.commentAudience === "instructor"
+            ? "publicComment"
+            : "privateComment",
       };
     }
     operations.recipientId = Number(recipientId);
