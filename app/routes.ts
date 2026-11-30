@@ -39,6 +39,10 @@ export default [
       "routes/instructor.$courseId.students.tsx"
     ),
     route(
+      "instructor/:courseId/analytics",
+      "routes/instructor.$courseId.analytics.tsx"
+    ),
+    route(
       "instructor/:courseId/private-feedback",
       "routes/instructor.$courseId.private-feedback.tsx"
     ),
