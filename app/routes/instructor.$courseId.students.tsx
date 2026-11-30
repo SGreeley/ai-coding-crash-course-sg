@@ -6,6 +6,7 @@ import { getUserById } from "~/services/userService";
 import { calculateProgress } from "~/services/progressService";
 import { getQuizByLessonId, getBestAttempt } from "~/services/quizService";
 import { getCurrentUserId } from "~/lib/session";
+import { parseEnrollmentDateFilter } from "~/lib/enrollment-date-filter";
 import { UserRole } from "~/db/schema";
 import { Card, CardContent } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
@@ -14,6 +15,12 @@ import { data, isRouteErrorResponse } from "react-router";
 import { db } from "~/db";
 import { modules, lessons } from "~/db/schema";
 import { eq } from "drizzle-orm";
+
+const privateHeaders = { "Cache-Control": "private, no-store", Vary: "Cookie" };
+
+export function headers() {
+  return privateHeaders;
+}
 
 export function meta({ loaderData }: Route.MetaArgs) {
   const title = loaderData?.course?.title ?? "Student Roster";
@@ -29,6 +36,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   if (!currentUserId) {
     throw data("Select a user from the DevUI panel to view student roster.", {
       status: 401,
+      headers: privateHeaders,
     });
   }
 
@@ -37,28 +45,41 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   if (!user || (user.role !== UserRole.Instructor && user.role !== UserRole.Admin)) {
     throw data("Only instructors and admins can access this page.", {
       status: 403,
+      headers: privateHeaders,
     });
   }
 
   const courseId = parseInt(params.courseId, 10);
   if (isNaN(courseId)) {
-    throw data("Invalid course ID.", { status: 400 });
+    throw data("Invalid course ID.", {
+      status: 400,
+      headers: privateHeaders,
+    });
   }
 
   const course = getCourseById(courseId);
 
   if (!course) {
-    throw data("Course not found.", { status: 404 });
+    throw data("Course not found.", {
+      status: 404,
+      headers: privateHeaders,
+    });
   }
 
   if (course.instructorId !== currentUserId && user.role !== UserRole.Admin) {
     throw data("You can only view students for your own courses.", {
       status: 403,
+      headers: privateHeaders,
     });
   }
 
-  // Get all enrolled students
-  const enrolledStudents = getCourseEnrolledStudents(courseId);
+  const enrollmentDateFilter = parseEnrollmentDateFilter(
+    new URL(request.url).searchParams
+  );
+  const enrolledStudents =
+    enrollmentDateFilter.kind === "invalid"
+      ? []
+      : getCourseEnrolledStudents(courseId, enrollmentDateFilter);
 
   // Get all lessons with quizzes for this course
   const courseModules = db
@@ -120,7 +141,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     };
   });
 
-  return { course, students, quizCount: lessonQuizzes.length };
+  return data(
+    { course, students, quizCount: lessonQuizzes.length, enrollmentDateFilter },
+    { headers: privateHeaders }
+  );
 }
 
 function progressBar(progress: number) {
@@ -164,7 +188,16 @@ function quizScoreBadge(score: number | null, passed: boolean | null) {
 export default function InstructorStudentRoster({
   loaderData,
 }: Route.ComponentProps) {
-  const { course, students, quizCount } = loaderData;
+  const { course, students, quizCount, enrollmentDateFilter } = loaderData;
+  const hasDateRange = enrollmentDateFilter.kind === "range";
+  const filterError =
+    enrollmentDateFilter.kind === "invalid" ? enrollmentDateFilter.error : null;
+  const emptyMessage =
+    filterError ??
+    (hasDateRange
+      ? "No students enrolled in this date range."
+      : "No students enrolled in this course yet.");
+  const rosterPath = `/instructor/${course.id}/students`;
 
   return (
     <div className="mx-auto max-w-7xl p-6 lg:p-8">
@@ -204,26 +237,51 @@ export default function InstructorStudentRoster({
         </Button>
       </div>
 
-      <div className="mb-4 flex items-center gap-4 text-sm text-muted-foreground">
-        <span className="flex items-center gap-1.5">
-          <Users className="size-4" />
-          {students.length} {students.length === 1 ? "student" : "students"}{" "}
-          enrolled
-        </span>
-        {quizCount > 0 && (
-          <span className="flex items-center gap-1.5">
-            <Award className="size-4" />
-            {quizCount} {quizCount === 1 ? "quiz" : "quizzes"}
-          </span>
+      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        {!filterError && (
+          <p className="font-medium">
+            {hasDateRange
+              ? `${enrollmentDateFilter.start} through ${enrollmentDateFilter.end} (UTC)`
+              : "All time"}
+          </p>
+        )}
+        {enrollmentDateFilter.kind !== "all" && (
+          <Link
+            to={rosterPath}
+            className="text-primary underline underline-offset-4"
+          >
+            Clear enrollment dates
+          </Link>
         )}
       </div>
+
+      {!filterError && (
+        <div className="mb-4 flex items-center gap-4 text-sm text-muted-foreground">
+          <span className="flex items-center gap-1.5">
+            <Users className="size-4" />
+            {students.length} {students.length === 1 ? "student" : "students"}{" "}
+            enrolled
+          </span>
+          {quizCount > 0 && (
+            <span className="flex items-center gap-1.5">
+              <Award className="size-4" />
+              {quizCount} {quizCount === 1 ? "quiz" : "quizzes"}
+            </span>
+          )}
+        </div>
+      )}
 
       {students.length === 0 ? (
         <Card>
           <CardContent className="py-8 text-center">
             <Users className="mx-auto mb-3 size-8 text-muted-foreground/50" />
-            <p className="text-muted-foreground">
-              No students enrolled in this course yet.
+            <p
+              role={filterError ? "alert" : undefined}
+              className={
+                filterError ? "text-destructive" : "text-muted-foreground"
+              }
+            >
+              {emptyMessage}
             </p>
           </CardContent>
         </Card>
@@ -238,7 +296,7 @@ export default function InstructorStudentRoster({
                       Student
                     </th>
                     <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                      Enrolled
+                      {hasDateRange ? "Enrolled (UTC)" : "Enrolled"}
                     </th>
                     <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
                       Progress
@@ -261,6 +319,7 @@ export default function InstructorStudentRoster({
                       year: "numeric",
                       month: "short",
                       day: "numeric",
+                      timeZone: hasDateRange ? "UTC" : undefined,
                     });
 
                     return (

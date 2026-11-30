@@ -58,6 +58,11 @@ export default function InstructorCourseAnalytics({
 }: Route.ComponentProps) {
   const { course, enrollmentDateFilter, enrollmentTotal } = loaderData;
   const { start, end } = enrollmentDateFilter;
+  const hasDateRange = enrollmentDateFilter.kind === "range";
+  const rosterPath = `/instructor/${course.id}/students`;
+  const rosterSearch = hasDateRange
+    ? `?${new URLSearchParams({ start, end })}`
+    : "";
   const { key: locationKey } = useLocation();
   const [startInput, setStartInput] = useState(start);
   const [endInput, setEndInput] = useState(end);
@@ -75,10 +80,12 @@ export default function InstructorCourseAnalytics({
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-6 lg:p-8">
       <Link
-        to={`/instructor/${course.id}/students`}
+        to={{ pathname: rosterPath, search: rosterSearch }}
         className="text-primary underline underline-offset-4"
       >
-        Back to Student Roster
+        {hasDateRange
+          ? "View students in this date range"
+          : "Back to Student Roster"}
       </Link>
       <h1 className="text-3xl font-bold">Analytics for {course.title}</h1>
       <Form method="get" preventScrollReset>
