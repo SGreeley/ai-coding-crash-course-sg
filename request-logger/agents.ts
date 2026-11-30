@@ -688,8 +688,8 @@ const AGENTS: AgentEntry[] = [
             body: [
               "{",
               '  "$schema": "https://opencode.ai/config.json",',
-              '  "model": "anthropic/claude-sonnet-4-5",',
-              '  "small_model": "anthropic/claude-sonnet-4-5",',
+              '  "model": "anthropic/claude-sonnet-4-6",',
+              '  "small_model": "anthropic/claude-sonnet-4-6",',
               '  "provider": {',
               '    "anthropic": {',
               '      "options": {',
@@ -727,8 +727,8 @@ const AGENTS: AgentEntry[] = [
             body: [
               "{",
               '  "$schema": "https://opencode.ai/config.json",',
-              '  "model": "openai/gpt-5.1",',
-              '  "small_model": "openai/gpt-5.1",',
+              '  "model": "openai/gpt-5.2",',
+              '  "small_model": "openai/gpt-5.2",',
               '  "provider": {',
               '    "openai": {',
               '      "options": {',
