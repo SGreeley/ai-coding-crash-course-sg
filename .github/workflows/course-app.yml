@@ -1,0 +1,51 @@
+name: course-app
+
+on:
+  push:
+    paths:
+      - "app/**"
+      - "drizzle/**"
+      - "public/**"
+      - "scripts/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".npmrc"
+      - "drizzle.config.ts"
+      - "tsconfig.json"
+      - "vite.config.ts"
+      - "vitest.config.ts"
+      - "react-router.config.ts"
+      - ".github/workflows/course-app.yml"
+  pull_request:
+    paths:
+      - "app/**"
+      - "drizzle/**"
+      - "public/**"
+      - "scripts/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".npmrc"
+      - "drizzle.config.ts"
+      - "tsconfig.json"
+      - "vite.config.ts"
+      - "vitest.config.ts"
+      - "react-router.config.ts"
+      - ".github/workflows/course-app.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:smoke
