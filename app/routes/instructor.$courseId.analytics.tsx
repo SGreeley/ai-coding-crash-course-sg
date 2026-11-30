@@ -3,6 +3,7 @@ import { data, Form, Link, useLocation } from "react-router";
 import { z } from "zod";
 import type { Route } from "./+types/instructor.$courseId.analytics";
 import { CourseCompletionSummary } from "~/components/course-completion-summary";
+import { MonthlyEnrollmentTable } from "~/components/monthly-enrollment-table";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { requireStaff } from "~/lib/access.server";
@@ -14,6 +15,7 @@ import {
 } from "~/services/courseAnalytics.server";
 import { getCourseById } from "~/services/courseService";
 import { getCourseEnrolledStudents } from "~/services/enrollmentService";
+import { getMonthlyEnrollments } from "~/services/monthlyEnrollmentAnalytics.server";
 
 const courseParams = z.object({ courseId: z.coerce.number().int().positive() });
 const privateHeaders = { "Cache-Control": "private, no-store" };
@@ -61,6 +63,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
         selectedEnrollments && courseProgress
           ? getCourseCompletion(selectedEnrollments, courseProgress)
           : null,
+      monthlyEnrollments: getMonthlyEnrollments(
+        selectedEnrollments,
+        enrollmentDateFilter
+      ),
     },
     { headers: privateHeaders }
   );
@@ -69,8 +75,13 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 export default function InstructorCourseAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { course, enrollmentDateFilter, enrollmentTotal, courseCompletion } =
-    loaderData;
+  const {
+    course,
+    enrollmentDateFilter,
+    enrollmentTotal,
+    courseCompletion,
+    monthlyEnrollments,
+  } = loaderData;
   const { start, end } = enrollmentDateFilter;
   const hasDateRange = enrollmentDateFilter.kind === "range";
   const rosterPath = `/instructor/${course.id}/students`;
@@ -182,6 +193,7 @@ export default function InstructorCourseAnalytics({
             </>
           )}
         </div>
+        <MonthlyEnrollmentTable monthlyEnrollments={monthlyEnrollments} />
       </section>
       {courseCompletion && (
         <CourseCompletionSummary completion={courseCompletion} />
