@@ -1,10 +1,14 @@
-import { data, Link } from "react-router";
+import { useEffect, useState } from "react";
+import { data, Form, Link, useLocation } from "react-router";
 import { z } from "zod";
 import type { Route } from "./+types/instructor.$courseId.analytics";
+import { Button } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
 import { requireStaff } from "~/lib/access.server";
+import { parseEnrollmentDateFilter } from "~/lib/enrollment-date-filter";
 import { parseParams } from "~/lib/validation";
 import { getCourseById } from "~/services/courseService";
-import { getEnrollmentCountForCourse } from "~/services/enrollmentService";
+import { getCourseEnrolledStudents } from "~/services/enrollmentService";
 
 const courseParams = z.object({ courseId: z.coerce.number().int().positive() });
 const privateHeaders = { "Cache-Control": "private, no-store" };
@@ -31,10 +35,19 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("Course not found.", { status: 404, headers: privateHeaders });
   }
 
+  const enrollmentDateFilter = parseEnrollmentDateFilter(
+    new URL(request.url).searchParams
+  );
+  const selectedEnrollments =
+    enrollmentDateFilter.kind === "invalid"
+      ? null
+      : getCourseEnrolledStudents(course.id, enrollmentDateFilter);
+
   return data(
     {
       course: { id: course.id, title: course.title },
-      enrollmentTotal: getEnrollmentCountForCourse(course.id),
+      enrollmentDateFilter,
+      enrollmentTotal: selectedEnrollments?.length ?? null,
     },
     { headers: privateHeaders }
   );
@@ -43,7 +56,21 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 export default function InstructorCourseAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { course, enrollmentTotal } = loaderData;
+  const { course, enrollmentDateFilter, enrollmentTotal } = loaderData;
+  const { start, end } = enrollmentDateFilter;
+  const { key: locationKey } = useLocation();
+  const [startInput, setStartInput] = useState(start);
+  const [endInput, setEndInput] = useState(end);
+  const error =
+    enrollmentDateFilter.kind === "invalid" ? enrollmentDateFilter.error : null;
+  const inputDescription = error
+    ? "enrollment-date-format enrollment-date-error"
+    : "enrollment-date-format";
+
+  useEffect(() => {
+    setStartInput(start);
+    setEndInput(end);
+  }, [start, end, locationKey]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-6 lg:p-8">
@@ -54,15 +81,86 @@ export default function InstructorCourseAnalytics({
         Back to Student Roster
       </Link>
       <h1 className="text-3xl font-bold">Analytics for {course.title}</h1>
+      <Form method="get" preventScrollReset>
+        <fieldset className="space-y-2">
+          <legend className="text-lg font-semibold">
+            Enrollment date range
+          </legend>
+          <p
+            id="enrollment-date-format"
+            className="text-sm text-muted-foreground"
+          >
+            Enter dates in YYYY-MM-DD format. Both dates are included in UTC.
+          </p>
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="space-y-1">
+              <label htmlFor="enrollment-start" className="text-sm font-medium">
+                Start date
+              </label>
+              <Input
+                id="enrollment-start"
+                name="start"
+                type="text"
+                value={startInput}
+                onChange={(event) => setStartInput(event.target.value)}
+                aria-describedby={inputDescription}
+                aria-invalid={error ? true : undefined}
+                className="w-40"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="enrollment-end" className="text-sm font-medium">
+                End date
+              </label>
+              <Input
+                id="enrollment-end"
+                name="end"
+                type="text"
+                value={endInput}
+                onChange={(event) => setEndInput(event.target.value)}
+                aria-describedby={inputDescription}
+                aria-invalid={error ? true : undefined}
+                className="w-40"
+              />
+            </div>
+            <Button type="submit">Apply dates</Button>
+            <Button asChild variant="outline">
+              <Link
+                to={`/instructor/${course.id}/analytics`}
+                preventScrollReset
+              >
+                Clear dates
+              </Link>
+            </Button>
+          </div>
+        </fieldset>
+      </Form>
       <section aria-labelledby="enrollment-heading" className="space-y-2">
         <h2 id="enrollment-heading" className="text-xl font-semibold">
           Enrollment
         </h2>
-        <p className="text-muted-foreground">
-          {enrollmentTotal === 0
-            ? "No students are enrolled in this course yet."
-            : `${enrollmentTotal} ${enrollmentTotal === 1 ? "student" : "students"} enrolled`}
-        </p>
+        <div role="status" aria-atomic="true" className="space-y-1">
+          {error ? (
+            <p id="enrollment-date-error" className="text-destructive">
+              {error}
+            </p>
+          ) : (
+            <>
+              <p className="font-medium">
+                {enrollmentDateFilter.kind === "range"
+                  ? `${start} through ${end} (UTC)`
+                  : "All time"}
+              </p>
+              <p className="text-muted-foreground">
+                {enrollmentTotal === 0
+                  ? enrollmentDateFilter.kind === "range"
+                    ? "No enrollments in this date range"
+                    : "No students are enrolled in this course yet."
+                  : `${enrollmentTotal} ${enrollmentTotal === 1 ? "student" : "students"} enrolled`}
+              </p>
+            </>
+          )}
+        </div>
       </section>
     </div>
   );

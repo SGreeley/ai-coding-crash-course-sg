@@ -1,4 +1,4 @@
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, gte, lte, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   enrollments,
@@ -8,6 +8,7 @@ import {
   lessonProgress,
   LessonProgressStatus,
 } from "~/db/schema";
+import type { EnrollmentDateFilter } from "~/lib/enrollment-date-filter";
 
 // ─── Enrollment Service ───
 // Handles enrollment, unenrollment, duplicate prevention, and enrollment validation.
@@ -139,7 +140,21 @@ export function getUserEnrolledCourses(userId: number) {
     .all();
 }
 
-export function getCourseEnrolledStudents(courseId: number) {
+export function getCourseEnrolledStudents(
+  courseId: number,
+  filter?: EnrollmentDateFilter
+) {
+  const course = eq(enrollments.courseId, courseId);
+  // Enrollment timestamps are stored as UTC ISO strings.
+  const selection =
+    filter?.kind === "range"
+      ? and(
+          course,
+          gte(enrollments.enrolledAt, `${filter.start}T00:00:00.000Z`),
+          lte(enrollments.enrolledAt, `${filter.end}T23:59:59.999Z`)
+        )
+      : course;
+
   return db
     .select({
       enrollmentId: enrollments.id,
@@ -148,6 +163,6 @@ export function getCourseEnrolledStudents(courseId: number) {
       completedAt: enrollments.completedAt,
     })
     .from(enrollments)
-    .where(eq(enrollments.courseId, courseId))
+    .where(selection)
     .all();
 }
