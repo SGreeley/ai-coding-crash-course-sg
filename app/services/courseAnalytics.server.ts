@@ -11,6 +11,7 @@ import {
 } from "~/db/schema";
 
 type SelectedEnrollment = { userId: number };
+type CourseProgressStatus = "notStarted" | "started" | "completed";
 
 const progressBatchSize = 500;
 
@@ -36,6 +37,9 @@ export function getCourseAnalyticsProgress(
   >();
   if (currentLessons.length === 0) return { currentLessons, progressByStudent };
 
+  const currentLessonIds = new Set(
+    currentLessons.map(({ lessonId }) => lessonId)
+  );
   const studentIds = selectedEnrollments.map(({ userId }) => userId);
   // Keep the bound parameter count below SQLite's limit for large courses.
   for (
@@ -68,6 +72,7 @@ export function getCourseAnalyticsProgress(
       .all();
 
     for (const { userId, lessonId, status } of progressRows) {
+      if (!currentLessonIds.has(lessonId)) continue;
       let progress = progressByStudent.get(userId);
       if (!progress) {
         progress = new Map();
@@ -82,14 +87,33 @@ export function getCourseAnalyticsProgress(
   return { currentLessons, progressByStudent };
 }
 
-export function getCourseCompletion(
-  selectedEnrollments: readonly SelectedEnrollment[],
+export function getStudentCourseProgress(
+  userId: number,
   {
     currentLessons,
     progressByStudent,
   }: ReturnType<typeof getCourseAnalyticsProgress>
+): { status: CourseProgressStatus; rate: number } {
+  const progress = progressByStudent.get(userId);
+  const lessonCount = currentLessons.length;
+  if (!progress?.size || lessonCount === 0) {
+    return { status: "notStarted", rate: 0 };
+  }
+
+  let completedLessons = 0;
+  for (const status of progress.values()) {
+    if (status === LessonProgressStatus.Completed) completedLessons++;
+  }
+
+  const status = completedLessons === lessonCount ? "completed" : "started";
+  return { status, rate: completedLessons / lessonCount };
+}
+
+export function getCourseCompletion(
+  selectedEnrollments: readonly SelectedEnrollment[],
+  courseProgress: ReturnType<typeof getCourseAnalyticsProgress>
 ) {
-  if (currentLessons.length === 0) {
+  if (courseProgress.currentLessons.length === 0) {
     return { kind: "no-lessons" as const, rate: null };
   }
   if (selectedEnrollments.length === 0) {
@@ -102,33 +126,16 @@ export function getCourseCompletion(
     };
   }
 
-  let notStarted = 0;
-  let started = 0;
-  let completed = 0;
+  const counts = { notStarted: 0, started: 0, completed: 0 };
   for (const { userId } of selectedEnrollments) {
-    const progress = progressByStudent.get(userId);
-    if (!progress?.size) {
-      notStarted++;
-      continue;
-    }
-
-    let completedLessons = 0;
-    for (const status of progress.values()) {
-      if (status === LessonProgressStatus.Completed) completedLessons++;
-    }
-    if (completedLessons === currentLessons.length) {
-      completed++;
-    } else {
-      started++;
-    }
+    const { status } = getStudentCourseProgress(userId, courseProgress);
+    counts[status]++;
   }
 
   return {
     kind: "available" as const,
-    notStarted,
-    started,
-    completed,
-    rate: completed / selectedEnrollments.length,
+    ...counts,
+    rate: counts.completed / selectedEnrollments.length,
   };
 }
 
@@ -144,18 +151,25 @@ export function getCourseLessonProgress({
     reachedWithoutCompleting: 0,
   }));
 
-  for (const [index, row] of rows.entries()) {
-    const previousLesson = rows[index - 1];
-    for (const progress of progressByStudent.values()) {
-      const status = progress.get(row.lessonId);
+  const indexByLessonId = new Map(
+    rows.map(({ lessonId }, index) => [lessonId, index])
+  );
+  for (const progress of progressByStudent.values()) {
+    for (const [lessonId, status] of progress) {
+      const index = indexByLessonId.get(lessonId);
+      if (index === undefined) continue;
+
+      const row = rows[index];
       if (status === LessonProgressStatus.Completed) {
         row.completed++;
-      } else if (
-        previousLesson
-          ? progress.get(previousLesson.lessonId) ===
-            LessonProgressStatus.Completed
-          : status === LessonProgressStatus.InProgress
-      ) {
+        const nextRow = rows[index + 1];
+        if (
+          nextRow &&
+          progress.get(nextRow.lessonId) !== LessonProgressStatus.Completed
+        ) {
+          nextRow.reachedWithoutCompleting++;
+        }
+      } else if (index === 0 && status === LessonProgressStatus.InProgress) {
         row.reachedWithoutCompleting++;
       }
     }

@@ -140,7 +140,11 @@ export function getUserEnrolledCourses(userId: number) {
     .all();
 }
 
-export function getCourseEnrolledStudents(
+export function getCourseEnrolledStudents(courseId: number) {
+  return selectCourseEnrollmentRows(courseId).all();
+}
+
+function selectCourseEnrollmentRows(
   courseId: number,
   filter?: EnrollmentDateFilter
 ) {
@@ -155,7 +159,7 @@ export function getCourseEnrolledStudents(
         )
       : course;
 
-  const query = db
+  return db
     .select({
       enrollmentId: enrollments.id,
       userId: enrollments.userId,
@@ -164,15 +168,25 @@ export function getCourseEnrolledStudents(
     })
     .from(enrollments)
     .where(selection);
+}
 
-  if (!filter) return query.all();
-
+export function getCourseEnrollmentSelection(
+  courseId: number,
+  filter: EnrollmentDateFilter
+) {
   // A selected student belongs to the earliest enrollment within the date filter.
-  const rows = query.orderBy(enrollments.enrolledAt, enrollments.id).all();
+  const rows = selectCourseEnrollmentRows(courseId, filter)
+    .orderBy(enrollments.enrolledAt, enrollments.id)
+    .all();
   const selectedStudents = new Set<number>();
-  return rows.filter(({ userId }) => {
+  const students = rows.filter(({ userId }) => {
     if (selectedStudents.has(userId)) return false;
     selectedStudents.add(userId);
     return true;
   });
+  return {
+    students,
+    firstMonth: rows[0]?.enrolledAt.slice(0, 7),
+    lastMonth: rows.at(-1)?.enrolledAt.slice(0, 7),
+  };
 }

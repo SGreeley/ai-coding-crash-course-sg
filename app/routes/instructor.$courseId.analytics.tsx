@@ -19,7 +19,7 @@ import {
   getCourseLessonProgress,
 } from "~/services/courseAnalytics.server";
 import { getCourseById } from "~/services/courseService";
-import { getCourseEnrolledStudents } from "~/services/enrollmentService";
+import { getCourseEnrollmentSelection } from "~/services/enrollmentService";
 import { getMonthlyEnrollments } from "~/services/monthlyEnrollmentAnalytics.server";
 
 const courseParams = z.object({ courseId: z.coerce.number().int().positive() });
@@ -47,9 +47,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("Course not found.", { status: 404, headers: privateHeaders });
   }
 
-  const enrollmentDateFilter = parseEnrollmentDateFilter(
-    new URL(request.url).searchParams
-  );
+  const searchParams = new URL(request.url).searchParams;
+  const enrollmentDateFilter = parseEnrollmentDateFilter(searchParams);
   const report = {
     course: { id: course.id, title: course.title },
     enrollmentDateFilter,
@@ -62,18 +61,25 @@ export async function loader({ params, request }: Route.LoaderArgs) {
         courseCompletion: null,
         lessonProgress: null,
         monthlyEnrollments: [],
+        monthlyEnrollmentPage: { page: 1, totalPages: 0 },
       },
       { headers: privateHeaders }
     );
   }
 
-  const selectedEnrollments = getCourseEnrolledStudents(
+  const selection = getCourseEnrollmentSelection(
     course.id,
     enrollmentDateFilter
   );
+  const selectedEnrollments = selection.students;
   const courseProgress = getCourseAnalyticsProgress(
     course.id,
     selectedEnrollments
+  );
+  const { rows, page, totalPages } = getMonthlyEnrollments(
+    selection,
+    enrollmentDateFilter,
+    Number(searchParams.get("monthPage"))
   );
 
   return data(
@@ -85,10 +91,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
         courseProgress
       ),
       lessonProgress: getCourseLessonProgress(courseProgress),
-      monthlyEnrollments: getMonthlyEnrollments(
-        selectedEnrollments,
-        enrollmentDateFilter
-      ),
+      monthlyEnrollments: rows,
+      monthlyEnrollmentPage: { page, totalPages },
     },
     { headers: privateHeaders }
   );
@@ -104,6 +108,7 @@ export default function InstructorCourseAnalytics({
     courseCompletion,
     lessonProgress,
     monthlyEnrollments,
+    monthlyEnrollmentPage,
   } = loaderData;
   const { start, end } = enrollmentDateFilter;
   const hasDateRange = enrollmentDateFilter.kind === "range";
@@ -220,7 +225,11 @@ export default function InstructorCourseAnalytics({
             </>
           )}
         </div>
-        <MonthlyEnrollmentTable monthlyEnrollments={monthlyEnrollments} />
+        <MonthlyEnrollmentTable
+          monthlyEnrollments={monthlyEnrollments}
+          {...monthlyEnrollmentPage}
+          dateSearch={rosterSearch}
+        />
       </section>
       {courseCompletion && (
         <CourseCompletionSummary completion={courseCompletion} />

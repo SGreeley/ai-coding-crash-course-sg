@@ -197,6 +197,108 @@ it.each([
   }
 );
 
+it("uses current lesson progress for the roster and dashboard completion states", async () => {
+  const repeated = addUser("Repeated", UserRole.Student);
+  const started = addUser("Started", UserRole.Student);
+  const finished = addUser("Finished", UserRole.Student);
+  const courseId = base.course.id;
+  const enrolledAt = "2026-05-11T12:00:00.000Z";
+  const completedAt = "2026-05-12T12:00:00.000Z";
+  const courseModule = testDb
+    .insert(modules)
+    .values({ courseId, title: "Module 1", position: 0 })
+    .returning()
+    .get();
+  const firstLesson = testDb
+    .insert(lessons)
+    .values({ moduleId: courseModule.id, title: "First lesson", position: 0 })
+    .returning()
+    .get();
+  testDb
+    .insert(enrollments)
+    .values({ userId: base.user.id, courseId, enrolledAt, completedAt })
+    .run();
+  testDb
+    .insert(lessonProgress)
+    .values({
+      userId: base.user.id,
+      lessonId: firstLesson.id,
+      status: LessonProgressStatus.Completed,
+    })
+    .run();
+
+  const addedLesson = testDb
+    .insert(lessons)
+    .values({ moduleId: courseModule.id, title: "Added lesson", position: 1 })
+    .returning()
+    .get();
+  enroll(repeated.id, enrolledAt);
+  enroll(started.id, enrolledAt);
+  enroll(finished.id, enrolledAt);
+  testDb
+    .insert(lessonProgress)
+    .values([
+      {
+        userId: repeated.id,
+        lessonId: firstLesson.id,
+        status: LessonProgressStatus.Completed,
+      },
+      {
+        userId: repeated.id,
+        lessonId: firstLesson.id,
+        status: LessonProgressStatus.Completed,
+      },
+      {
+        userId: repeated.id,
+        lessonId: addedLesson.id,
+        status: LessonProgressStatus.Completed,
+      },
+      {
+        userId: started.id,
+        lessonId: firstLesson.id,
+        status: LessonProgressStatus.InProgress,
+      },
+      {
+        userId: finished.id,
+        lessonId: firstLesson.id,
+        status: LessonProgressStatus.Completed,
+      },
+      {
+        userId: finished.id,
+        lessonId: addedLesson.id,
+        status: LessonProgressStatus.Completed,
+      },
+    ])
+    .run();
+
+  const owner = base.instructor.id;
+  const roster = await loadRoster(
+    await requestCourseRoute("students", owner, "")
+  );
+  const analytics = await loadAnalytics(
+    await requestCourseRoute("analytics", owner, "")
+  );
+
+  expect(roster.data.students).toMatchObject([
+    { userId: base.user.id, completedAt, progress: 50, status: "started" },
+    { userId: repeated.id, progress: 100, status: "completed" },
+    { userId: started.id, progress: 0, status: "started" },
+    {
+      userId: finished.id,
+      completedAt: null,
+      progress: 100,
+      status: "completed",
+    },
+  ]);
+  expect(analytics.data.courseCompletion).toEqual({
+    kind: "available",
+    notStarted: 0,
+    started: 2,
+    completed: 2,
+    rate: 0.5,
+  });
+});
+
 const rosterRequestTypes = [
   { name: "page", suffix: "" },
   { name: "route-data", suffix: ".data" },

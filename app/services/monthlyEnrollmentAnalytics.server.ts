@@ -2,31 +2,44 @@
 // Counts the selected enrollments across consecutive UTC calendar months.
 
 import type { EnrollmentDateFilter } from "~/lib/enrollment-date-filter";
+import type { getCourseEnrollmentSelection } from "./enrollmentService";
+
+const monthsPerPage = 60;
+
+function monthIndex(month: string) {
+  return Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1;
+}
 
 export function getMonthlyEnrollments(
-  selectedEnrollments: ReadonlyArray<{ enrolledAt: string }>,
-  filter: EnrollmentDateFilter
+  selection: ReturnType<typeof getCourseEnrollmentSelection>,
+  filter: EnrollmentDateFilter,
+  requestedPage: number
 ) {
-  if (!selectedEnrollments.length) return [];
+  const { students, firstMonth, lastMonth } = selection;
+  if (firstMonth === undefined || lastMonth === undefined) {
+    return { rows: [], page: 1, totalPages: 0 };
+  }
 
-  const counts = new Map<string, number>();
-  for (const { enrolledAt } of selectedEnrollments) {
-    const month = enrolledAt.slice(0, 7);
+  const first = monthIndex(filter.kind === "range" ? filter.start : firstMonth);
+  const last = monthIndex(filter.kind === "range" ? filter.end : lastMonth);
+  const totalPages = Math.ceil((last - first + 1) / monthsPerPage);
+  const page = Number.isSafeInteger(requestedPage)
+    ? Math.min(Math.max(requestedPage, 1), totalPages)
+    : 1;
+  const firstOnPage = first + (page - 1) * monthsPerPage;
+  const lastOnPage = Math.min(firstOnPage + monthsPerPage - 1, last);
+
+  const counts = new Map<number, number>();
+  for (const { enrolledAt } of students) {
+    const month = monthIndex(enrolledAt);
     counts.set(month, (counts.get(month) ?? 0) + 1);
   }
 
-  const enrollmentMonths = [...counts.keys()].sort();
-  const [firstMonth, lastMonth] =
-    filter.kind === "range"
-      ? [filter.start.slice(0, 7), filter.end.slice(0, 7)]
-      : [enrollmentMonths[0], enrollmentMonths[enrollmentMonths.length - 1]];
-  const cursor = new Date(`${firstMonth}-01T00:00:00.000Z`);
-  const end = Date.parse(`${lastMonth}-01T00:00:00.000Z`);
-  const months = [];
-  while (cursor.getTime() <= end) {
-    const month = cursor.toISOString().slice(0, 7);
-    months.push({ month, count: counts.get(month) ?? 0 });
-    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+  const rows = [];
+  for (let index = firstOnPage; index <= lastOnPage; index++) {
+    const year = String(Math.floor(index / 12)).padStart(4, "0");
+    const month = String((index % 12) + 1).padStart(2, "0");
+    rows.push({ month: `${year}-${month}`, count: counts.get(index) ?? 0 });
   }
-  return months;
+  return { rows, page, totalPages };
 }

@@ -1,9 +1,12 @@
 import { Link } from "react-router";
 import type { Route } from "./+types/instructor.$courseId.students";
+import {
+  getCourseAnalyticsProgress,
+  getStudentCourseProgress,
+} from "~/services/courseAnalytics.server";
 import { getCourseById } from "~/services/courseService";
-import { getCourseEnrolledStudents } from "~/services/enrollmentService";
+import { getCourseEnrollmentSelection } from "~/services/enrollmentService";
 import { getUserById } from "~/services/userService";
-import { calculateProgress } from "~/services/progressService";
 import { getQuizByLessonId, getBestAttempt } from "~/services/quizService";
 import { getCurrentUserId } from "~/lib/session";
 import {
@@ -15,9 +18,6 @@ import { Card, CardContent } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { AlertTriangle, ArrowLeft, Users, Award } from "lucide-react";
 import { data, isRouteErrorResponse } from "react-router";
-import { db } from "~/db";
-import { modules, lessons } from "~/db/schema";
-import { eq } from "drizzle-orm";
 
 const privateHeaders = { "Cache-Control": "private, no-store", Vary: "Cookie" };
 
@@ -82,34 +82,20 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const enrolledStudents =
     enrollmentDateFilter.kind === "invalid"
       ? []
-      : getCourseEnrolledStudents(courseId, enrollmentDateFilter);
-
-  // Get all lessons with quizzes for this course
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  // Get all lessons across all modules
-  const allCourseLessons: { id: number; title: string }[] = [];
-  for (const mod of courseModules) {
-    const modLessons = db
-      .select({ id: lessons.id, title: lessons.title })
-      .from(lessons)
-      .where(eq(lessons.moduleId, mod.id))
-      .all();
-    allCourseLessons.push(...modLessons);
-  }
+      : getCourseEnrollmentSelection(courseId, enrollmentDateFilter).students;
+  const courseProgress = getCourseAnalyticsProgress(courseId, enrolledStudents);
 
   // Find which lessons have quizzes
-  const lessonQuizzes: { lessonId: number; lessonTitle: string; quizId: number; quizTitle: string }[] = [];
-  for (const lesson of allCourseLessons) {
-    const quiz = getQuizByLessonId(lesson.id);
+  const lessonQuizzes: {
+    lessonTitle: string;
+    quizId: number;
+    quizTitle: string;
+  }[] = [];
+  for (const { lessonId, lessonTitle } of courseProgress.currentLessons) {
+    const quiz = getQuizByLessonId(lessonId);
     if (quiz) {
       lessonQuizzes.push({
-        lessonId: lesson.id,
-        lessonTitle: lesson.title,
+        lessonTitle,
         quizId: quiz.id,
         quizTitle: quiz.title,
       });
@@ -119,7 +105,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   // Build student data with progress and quiz scores
   const students = enrolledStudents.map((enrollment) => {
     const studentUser = getUserById(enrollment.userId);
-    const progress = calculateProgress(enrollment.userId, courseId, false, false);
+    const { rate, status } = getStudentCourseProgress(
+      enrollment.userId,
+      courseProgress
+    );
 
     // Get best quiz attempt for each quiz in this course
     const quizScores = lessonQuizzes.map((lq) => {
@@ -139,7 +128,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       email: studentUser?.email ?? "",
       enrolledAt: enrollment.enrolledAt,
       completedAt: enrollment.completedAt,
-      progress,
+      progress: Math.round(rate * 100),
+      status,
       quizScores,
     };
   });
@@ -345,11 +335,11 @@ export default function InstructorStudentRoster({
                           {progressBar(student.progress)}
                         </td>
                         <td className="px-4 py-3">
-                          {student.completedAt ? (
+                          {student.status === "completed" ? (
                             <span className="inline-flex items-center rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/30 dark:text-green-400">
                               Completed
                             </span>
-                          ) : student.progress > 0 ? (
+                          ) : student.status === "started" ? (
                             <span className="inline-flex items-center rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-800 dark:bg-blue-900/30 dark:text-blue-400">
                               In Progress
                             </span>
