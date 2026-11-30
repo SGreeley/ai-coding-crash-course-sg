@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { data, Form, Link, useLocation } from "react-router";
 import { z } from "zod";
 import type { Route } from "./+types/instructor.$courseId.analytics";
+import { MonthlyEnrollmentTable } from "~/components/monthly-enrollment-table";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { requireStaff } from "~/lib/access.server";
@@ -9,6 +10,7 @@ import { parseEnrollmentDateFilter } from "~/lib/enrollment-date-filter";
 import { parseParams } from "~/lib/validation";
 import { getCourseById } from "~/services/courseService";
 import { getCourseEnrolledStudents } from "~/services/enrollmentService";
+import { getMonthlyEnrollments } from "~/services/monthlyEnrollmentAnalytics.server";
 
 const courseParams = z.object({ courseId: z.coerce.number().int().positive() });
 const privateHeaders = { "Cache-Control": "private, no-store" };
@@ -48,6 +50,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       course: { id: course.id, title: course.title },
       enrollmentDateFilter,
       enrollmentTotal: selectedEnrollments?.length ?? null,
+      monthlyEnrollments: getMonthlyEnrollments(
+        selectedEnrollments,
+        enrollmentDateFilter
+      ),
     },
     { headers: privateHeaders }
   );
@@ -56,7 +62,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 export default function InstructorCourseAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { course, enrollmentDateFilter, enrollmentTotal } = loaderData;
+  const { course, enrollmentDateFilter, enrollmentTotal, monthlyEnrollments } =
+    loaderData;
   const { start, end } = enrollmentDateFilter;
   const { key: locationKey } = useLocation();
   const [startInput, setStartInput] = useState(start);
@@ -161,6 +168,7 @@ export default function InstructorCourseAnalytics({
             </>
           )}
         </div>
+        <MonthlyEnrollmentTable monthlyEnrollments={monthlyEnrollments} />
       </section>
     </div>
   );
