@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
@@ -40,11 +41,10 @@ function slugify(title: string): string {
 
 // ─── Seed Data ───
 
-async function seed() {
-  console.log("Seeding database...");
-
+function resetDatabase() {
   // Drop and recreate tables for a clean seed
   sqlite.exec(`
+    DROP TABLE IF EXISTS comments;
     DROP TABLE IF EXISTS video_watch_events;
     DROP TABLE IF EXISTS quiz_answers;
     DROP TABLE IF EXISTS quiz_attempts;
@@ -74,7 +74,9 @@ async function seed() {
   migrate(db, { migrationsFolder });
 
   console.log("Tables created.");
+}
 
+function seedData() {
   // ─── Users ───
   // 1 admin, 2 instructors, 5 students
 
@@ -98,7 +100,7 @@ async function seed() {
       role: UserRole.Instructor,
       avatarUrl: "https://api.dicebear.com/9.x/avataaars/svg?seed=sarah",
       bio: "Senior TypeScript engineer with 10 years of experience building large-scale web applications. Previously at Stripe and Vercel. Passionate about type safety and developer tooling.",
-      createdAt: daysAgo(100),
+      createdAt: daysAgo(130),
     })
     .returning()
     .all();
@@ -145,7 +147,7 @@ async function seed() {
         email: "liam.thompson@student.dev",
         role: UserRole.Student,
         avatarUrl: "https://api.dicebear.com/9.x/avataaars/svg?seed=liam",
-        createdAt: daysAgo(30),
+        createdAt: daysAgo(120),
       },
       {
         name: "Sophia Davis",
@@ -194,6 +196,7 @@ async function seed() {
 
   // ─── Course 1: Introduction to TypeScript (Sarah Chen) ───
 
+  const typescriptCourseAge = 120;
   const [course1] = db
     .insert(schema.courses)
     .values({
@@ -236,7 +239,7 @@ By the end of this course, you'll understand why TypeScript has become the defau
       status: CourseStatus.Published,
       coverImageUrl: "/images/course-typescript.svg",
       price: 4999,
-      createdAt: daysAgo(90),
+      createdAt: daysAgo(typescriptCourseAge),
       updatedAt: daysAgo(10),
     })
     .returning()
@@ -617,7 +620,7 @@ Practice by converting an existing JavaScript project to TypeScript. Start with 
         courseId: course1.id,
         title: modData.title,
         position: mi + 1,
-        createdAt: daysAgo(90 - mi),
+        createdAt: daysAgo(typescriptCourseAge - mi),
       })
       .returning()
       .all();
@@ -636,7 +639,7 @@ Practice by converting an existing JavaScript project to TypeScript. Start with 
             null,
           position: li + 1,
           durationMinutes: lessonData.duration,
-          createdAt: daysAgo(90 - mi),
+          createdAt: daysAgo(typescriptCourseAge - mi),
         })
         .returning()
         .all();
@@ -1386,7 +1389,7 @@ You've completed the Building REST APIs course. You now have the skills to build
   // - Emma: enrolled in both courses (nearly complete in course 1, mid-way in course 2)
   // - James: enrolled in course 1 only (completed)
   // - Olivia: enrolled in both courses (just started course 1, mid-way in course 2)
-  // - Liam: enrolled in course 2 only (just started, abandoned)
+  // - Liam: staff-granted early enrollment in course 1 (not started), just started course 2
   // - Sophia: enrolled in course 1 only (recently enrolled, barely started)
 
   db.insert(schema.enrollments)
@@ -1401,12 +1404,284 @@ You've completed the Building REST APIs course. You now have the skills to build
       },
       { userId: students[2].id, courseId: course1.id, enrolledAt: daysAgo(35) },
       { userId: students[2].id, courseId: course2.id, enrolledAt: daysAgo(30) },
+      // The 65 days before the next course 1 enrollment span a full UTC month.
+      { userId: students[3].id, courseId: course1.id, enrolledAt: daysAgo(115) },
       { userId: students[3].id, courseId: course2.id, enrolledAt: daysAgo(25) },
       { userId: students[4].id, courseId: course1.id, enrolledAt: daysAgo(15) },
     ])
     .run();
 
-  console.log("Created 7 enrollments.");
+  console.log("Created 8 enrollments.");
+
+  // ─── Course Feedback ───
+  const [emma, james, olivia, liam, sophia] = students;
+  const typescriptCourseId = course1.id;
+  const apiCourseId = course2.id;
+  const feedbackDate = (days: number) => Date.parse(daysAgo(days));
+  const emmaReviewId = randomUUID();
+  const siteDiscussionId = randomUUID();
+  const classDiscussionId = randomUUID();
+
+  db.insert(schema.courseRatings)
+    .values([
+      { courseId: typescriptCourseId, userId: james.id, rating: 5 },
+      { courseId: typescriptCourseId, userId: emma.id, rating: 4 },
+      { courseId: typescriptCourseId, userId: olivia.id, rating: 3 },
+      { courseId: apiCourseId, userId: emma.id, rating: 5 },
+      { courseId: apiCourseId, userId: liam.id, rating: 4 },
+    ])
+    .run();
+
+  db.insert(schema.courseRatingPublications)
+    .values([
+      {
+        id: randomUUID(),
+        courseId: typescriptCourseId,
+        userId: james.id,
+        body: "The **type narrowing** examples helped me use TypeScript at work.",
+        audience: "site",
+        showName: true,
+        publishedAt: feedbackDate(9),
+      },
+      {
+        id: emmaReviewId,
+        courseId: typescriptCourseId,
+        userId: emma.id,
+        body: "The generics quiz helped. I'd like another practice exercise before the advanced module.",
+        audience: "enrolled",
+        showName: false,
+        publishedAt: feedbackDate(8),
+      },
+    ])
+    .run();
+
+  db.insert(schema.courseRatingReplies)
+    .values({
+      id: randomUUID(),
+      publicationId: emmaReviewId,
+      authorId: instructor1.id,
+      authorRole: UserRole.Instructor,
+      body: "Try rewriting the utility types example with a different data shape.",
+      postedAt: feedbackDate(7),
+    })
+    .run();
+
+  db.insert(schema.courseRatingPrivateComments)
+    .values({
+      courseId: typescriptCourseId,
+      userId: emma.id,
+      instructorId: instructor1.id,
+      body: "Could you add a worked solution to the generics quiz? I'd like to compare it with my approach.",
+      sentAt: feedbackDate(8),
+    })
+    .run();
+
+  db.insert(schema.courseFeedbackMessages)
+    .values([
+      {
+        id: siteDiscussionId,
+        courseId: typescriptCourseId,
+        authorId: james.id,
+        authorRole: UserRole.Student,
+        audience: "site",
+        body: "If you already know JavaScript, the first module is a good way to get started with types.",
+        postedAt: feedbackDate(6),
+      },
+      {
+        id: randomUUID(),
+        courseId: typescriptCourseId,
+        authorId: admin.id,
+        authorRole: UserRole.Admin,
+        parentId: siteDiscussionId,
+        audience: "site",
+        body: "Thanks for sharing what helped you get started.",
+        postedAt: feedbackDate(5),
+      },
+      {
+        id: classDiscussionId,
+        courseId: typescriptCourseId,
+        authorId: instructor1.id,
+        authorRole: UserRole.Instructor,
+        audience: "enrolled",
+        body: "Which practice exercise should we walk through together?",
+        postedAt: feedbackDate(5),
+      },
+      {
+        id: randomUUID(),
+        courseId: typescriptCourseId,
+        authorId: sophia.id,
+        authorRole: UserRole.Student,
+        parentId: classDiscussionId,
+        audience: "enrolled",
+        body: "I'd like to walk through the narrowing exercise.",
+        postedAt: feedbackDate(4),
+      },
+      {
+        id: randomUUID(),
+        courseId: typescriptCourseId,
+        authorId: sophia.id,
+        authorRole: UserRole.Student,
+        audience: "instructor",
+        instructorId: instructor1.id,
+        body: "Could you suggest a small TypeScript project for someone who has just finished the first lesson?",
+        postedAt: feedbackDate(3),
+      },
+      {
+        id: randomUUID(),
+        courseId: typescriptCourseId,
+        authorId: olivia.id,
+        authorRole: UserRole.Student,
+        ratingUserId: olivia.id,
+        audience: "admins",
+        reportedInstructorId: instructor1.id,
+        body: "Could the site explain where students can find help with course access?",
+        postedAt: feedbackDate(2),
+      },
+      {
+        id: randomUUID(),
+        courseId: typescriptCourseId,
+        authorId: liam.id,
+        authorRole: UserRole.Student,
+        audience: "admins",
+        reportedInstructorId: instructor1.id,
+        body: "Could the course catalog show the prerequisites before I enroll?",
+        postedAt: feedbackDate(1),
+      },
+    ])
+    .run();
+
+  console.log("Created 5 course ratings and sample feedback for all four audiences.");
+
+  // ─── Lesson Comments ───
+  // Covers every state the Q&A feature can be in, so the instructor queue and
+  // the lesson thread both have something real to render: answered threads,
+  // questions still waiting (two of them stale enough to flag), a question only
+  // another student replied to (still unanswered), an edited comment, and a
+  // deleted question kept as a tombstone because it has a reply.
+  // Only enrolled students comment.
+
+  function comment(values: typeof schema.comments.$inferInsert) {
+    const [row] = db.insert(schema.comments).values(values).returning().all();
+    return row;
+  }
+
+  // Answered: student asks, Sarah answers, student confirms.
+  const c1q1 = comment({
+    lessonId: course1LessonIds[2],
+    userId: students[0].id,
+    body: "I'm getting `tsc: command not found` when I run the compile step. Did I miss an install somewhere?",
+    createdAt: daysAgo(30),
+  });
+  comment({
+    lessonId: course1LessonIds[2],
+    userId: instructor1.id,
+    parentId: c1q1.id,
+    body: "That usually means TypeScript is installed locally but not on your PATH. Two options:\n\n```bash\nnpx tsc --version\n```\n\nor install it globally with `npm i -g typescript`. I'd stick with `npx` — it keeps the version pinned to the project.",
+    createdAt: daysAgo(29),
+  });
+  comment({
+    lessonId: course1LessonIds[2],
+    userId: students[0].id,
+    parentId: c1q1.id,
+    body: "`npx` did it. Thank you!",
+    createdAt: daysAgo(29),
+  });
+
+  // Waiting, and stale enough to flag amber in the queue.
+  comment({
+    lessonId: course1LessonIds[7],
+    userId: students[2].id,
+    body: "Why does this fail to infer? I expected `T` to come out as `string`.\n\n```typescript\nfunction first<T>(items: T[]): T {\n  return items[0];\n}\n\nconst x = first([]);\n```",
+    createdAt: daysAgo(6),
+  });
+
+  // Waiting, but posted today — should look calm in the queue.
+  comment({
+    lessonId: course1LessonIds[4],
+    userId: students[4].id,
+    body: "Is there a reason to prefer `interface` over `type` here, or is it purely style?",
+    createdAt: daysAgo(1),
+  });
+
+  // Another student replied, but no staff has — still counts as unanswered.
+  const c1q4 = comment({
+    lessonId: course1LessonIds[3],
+    userId: students[1].id,
+    body: "Does strict mode change anything about how this example behaves?",
+    createdAt: daysAgo(4),
+  });
+  comment({
+    lessonId: course1LessonIds[3],
+    userId: students[0].id,
+    parentId: c1q4.id,
+    body: "I think it only affects the null checks, but I'd like a second opinion too.",
+    createdAt: daysAgo(4),
+  });
+
+  // Edited by its author — renders an "(edited)" marker.
+  const c1q5 = comment({
+    lessonId: course1LessonIds[0],
+    userId: students[1].id,
+    body: "Coming from JavaScript, how much of this will feel familiar? (Edited to add: I've used JSDoc types before.)",
+    createdAt: daysAgo(40),
+    editedAt: daysAgo(39),
+  });
+  comment({
+    lessonId: course1LessonIds[0],
+    userId: instructor1.id,
+    parentId: c1q5.id,
+    body: "Most of it. If you've written JSDoc types you already understand the mental model — the syntax is just less noisy.",
+    createdAt: daysAgo(39),
+  });
+
+  // Deleted question that keeps its reply — renders as a tombstone.
+  const c1q6 = comment({
+    lessonId: course1LessonIds[1],
+    userId: students[4].id,
+    body: "Posted this on the wrong lesson, sorry!",
+    createdAt: daysAgo(12),
+    deletedAt: daysAgo(12),
+  });
+  comment({
+    lessonId: course1LessonIds[1],
+    userId: instructor1.id,
+    parentId: c1q6.id,
+    body: "No problem at all — asked and answered over on the generics lesson.",
+    createdAt: daysAgo(12),
+  });
+
+  // Course 2: waiting a long time.
+  comment({
+    lessonId: course2LessonIds[2],
+    userId: students[3].id,
+    body: "When would you return a 422 instead of a 400? The distinction still isn't clicking for me.",
+    createdAt: daysAgo(9),
+  });
+
+  // Course 2: answered by an admin rather than the owning instructor.
+  const c2q2 = comment({
+    lessonId: course2LessonIds[0],
+    userId: students[2].id,
+    body: "Are the example requests in this lesson hitting a real API, or is it all mocked?",
+    createdAt: daysAgo(14),
+  });
+  comment({
+    lessonId: course2LessonIds[0],
+    userId: admin.id,
+    parentId: c2q2.id,
+    body: "All mocked — nothing leaves your machine. The repo linked on the lesson has the fixtures.",
+    createdAt: daysAgo(13),
+  });
+
+  // An instructor's own top-level post never queues up as work for themselves.
+  comment({
+    lessonId: course2LessonIds[1],
+    userId: instructor2.id,
+    body: "Heads up: the status code table was updated this week to include 418. Refresh if you cached the old one.",
+    createdAt: daysAgo(7),
+  });
+
+  console.log("Created 15 lesson comments across 9 threads.");
 
   // ─── Lesson Progress ───
 
@@ -1453,11 +1728,12 @@ You've completed the Building REST APIs course. You now have the skills to build
     markComplete(students[1].id, course1LessonIds[i], 45 - i);
   }
 
-  // Olivia (students[2]) — just started course 1 (3 lessons done)
+  // Olivia (students[2]) — completed the first module, then skipped ahead
   for (let i = 0; i < 3; i++) {
     markComplete(students[2].id, course1LessonIds[i], 30 - i);
   }
   markInProgress(students[2].id, course1LessonIds[3]);
+  markComplete(students[2].id, course1LessonIds[5], 25);
 
   // Olivia — mid-way through course 2 (8 lessons done)
   for (let i = 0; i < 8; i++) {
@@ -1469,9 +1745,8 @@ You've completed the Building REST APIs course. You now have the skills to build
     markComplete(students[3].id, course2LessonIds[i], 22 - i);
   }
 
-  // Sophia (students[4]) — barely started course 1 (1 lesson done)
-  markComplete(students[4].id, course1LessonIds[0], 12);
-  markInProgress(students[4].id, course1LessonIds[1]);
+  // Sophia (students[4]) — started the first lesson of course 1
+  markInProgress(students[4].id, course1LessonIds[0]);
 
   console.log("Created lesson progress records.");
 
@@ -1606,7 +1881,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[0].id, // Emma — bought course 1 individually
       courseId: course1.id,
-      pricePaid: 4999,
+      amountPaid: 4999,
       country: "US",
       createdAt: daysAgo(50),
     })
@@ -1617,7 +1892,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[0].id, // Emma — bought course 2 individually
       courseId: course2.id,
-      pricePaid: 5999,
+      amountPaid: 5999,
       country: "US",
       createdAt: daysAgo(40),
     })
@@ -1627,7 +1902,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[1].id, // James — bought course 1 with PPP discount (India)
       courseId: course1.id,
-      pricePaid: 2500,
+      amountPaid: 2500,
       country: "IN",
       createdAt: daysAgo(45),
     })
@@ -1637,7 +1912,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[2].id, // Olivia — bought course 1 individually
       courseId: course1.id,
-      pricePaid: 4999,
+      amountPaid: 4999,
       country: "US",
       createdAt: daysAgo(35),
     })
@@ -1647,7 +1922,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[4].id, // Sophia — bought course 1 individually
       courseId: course1.id,
-      pricePaid: 4999,
+      amountPaid: 4999,
       country: "US",
       createdAt: daysAgo(15),
     })
@@ -1679,7 +1954,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: bossy.id,
       courseId: course2.id,
-      pricePaid: 5999 * 5,
+      amountPaid: 5999 * 5,
       country: "US",
       createdAt: daysAgo(30),
     })
@@ -1739,9 +2014,20 @@ You've completed the Building REST APIs course. You now have the skills to build
     `  Courses: 2 (${course1LessonIds.length} + ${course2LessonIds.length} lessons)`
   );
   console.log("  Quizzes: 3");
-  console.log("  Enrollments: 7");
+  console.log("  Enrollments: 8");
+  console.log("  Course ratings: 5");
+  console.log("  Lesson comments: 15 (4 questions awaiting an answer)");
   console.log("  Purchases: 6 (5 individual + 1 team)");
   console.log("  Teams: 1 (with 5 coupons)");
 }
 
-seed().catch(console.error);
+try {
+  console.log("Seeding database...");
+  resetDatabase();
+  sqlite.transaction(seedData)();
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  sqlite.close();
+}

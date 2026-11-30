@@ -1,19 +1,29 @@
 import { Link } from "react-router";
 import type { Route } from "./+types/instructor.$courseId.students";
+import {
+  getCourseAnalyticsProgress,
+  getStudentCourseProgress,
+} from "~/services/courseAnalytics.server";
 import { getCourseById } from "~/services/courseService";
-import { getCourseEnrolledStudents } from "~/services/enrollmentService";
+import { getCourseEnrollmentSelection } from "~/services/enrollmentService";
 import { getUserById } from "~/services/userService";
-import { calculateProgress } from "~/services/progressService";
 import { getQuizByLessonId, getBestAttempt } from "~/services/quizService";
 import { getCurrentUserId } from "~/lib/session";
+import {
+  formatEnrollmentDateFilter,
+  parseEnrollmentDateFilter,
+} from "~/lib/enrollment-date-filter";
 import { UserRole } from "~/db/schema";
 import { Card, CardContent } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { AlertTriangle, ArrowLeft, Users, Award } from "lucide-react";
 import { data, isRouteErrorResponse } from "react-router";
-import { db } from "~/db";
-import { modules, lessons } from "~/db/schema";
-import { eq } from "drizzle-orm";
+
+const privateHeaders = { "Cache-Control": "private, no-store", Vary: "Cookie" };
+
+export function headers() {
+  return privateHeaders;
+}
 
 export function meta({ loaderData }: Route.MetaArgs) {
   const title = loaderData?.course?.title ?? "Student Roster";
@@ -29,6 +39,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   if (!currentUserId) {
     throw data("Select a user from the DevUI panel to view student roster.", {
       status: 401,
+      headers: privateHeaders,
     });
   }
 
@@ -37,55 +48,54 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   if (!user || (user.role !== UserRole.Instructor && user.role !== UserRole.Admin)) {
     throw data("Only instructors and admins can access this page.", {
       status: 403,
+      headers: privateHeaders,
     });
   }
 
   const courseId = parseInt(params.courseId, 10);
   if (isNaN(courseId)) {
-    throw data("Invalid course ID.", { status: 400 });
+    throw data("Invalid course ID.", {
+      status: 400,
+      headers: privateHeaders,
+    });
   }
 
   const course = getCourseById(courseId);
 
   if (!course) {
-    throw data("Course not found.", { status: 404 });
+    throw data("Course not found.", {
+      status: 404,
+      headers: privateHeaders,
+    });
   }
 
   if (course.instructorId !== currentUserId && user.role !== UserRole.Admin) {
     throw data("You can only view students for your own courses.", {
       status: 403,
+      headers: privateHeaders,
     });
   }
 
-  // Get all enrolled students
-  const enrolledStudents = getCourseEnrolledStudents(courseId);
-
-  // Get all lessons with quizzes for this course
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  // Get all lessons across all modules
-  const allCourseLessons: { id: number; title: string }[] = [];
-  for (const mod of courseModules) {
-    const modLessons = db
-      .select({ id: lessons.id, title: lessons.title })
-      .from(lessons)
-      .where(eq(lessons.moduleId, mod.id))
-      .all();
-    allCourseLessons.push(...modLessons);
-  }
+  const enrollmentDateFilter = parseEnrollmentDateFilter(
+    new URL(request.url).searchParams
+  );
+  const enrolledStudents =
+    enrollmentDateFilter.kind === "invalid"
+      ? []
+      : getCourseEnrollmentSelection(courseId, enrollmentDateFilter).students;
+  const courseProgress = getCourseAnalyticsProgress(courseId, enrolledStudents);
 
   // Find which lessons have quizzes
-  const lessonQuizzes: { lessonId: number; lessonTitle: string; quizId: number; quizTitle: string }[] = [];
-  for (const lesson of allCourseLessons) {
-    const quiz = getQuizByLessonId(lesson.id);
+  const lessonQuizzes: {
+    lessonTitle: string;
+    quizId: number;
+    quizTitle: string;
+  }[] = [];
+  for (const { lessonId, lessonTitle } of courseProgress.currentLessons) {
+    const quiz = getQuizByLessonId(lessonId);
     if (quiz) {
       lessonQuizzes.push({
-        lessonId: lesson.id,
-        lessonTitle: lesson.title,
+        lessonTitle,
         quizId: quiz.id,
         quizTitle: quiz.title,
       });
@@ -95,7 +105,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   // Build student data with progress and quiz scores
   const students = enrolledStudents.map((enrollment) => {
     const studentUser = getUserById(enrollment.userId);
-    const progress = calculateProgress(enrollment.userId, courseId, false, false);
+    const { rate, status } = getStudentCourseProgress(
+      enrollment.userId,
+      courseProgress
+    );
 
     // Get best quiz attempt for each quiz in this course
     const quizScores = lessonQuizzes.map((lq) => {
@@ -115,12 +128,16 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       email: studentUser?.email ?? "",
       enrolledAt: enrollment.enrolledAt,
       completedAt: enrollment.completedAt,
-      progress,
+      progress: Math.round(rate * 100),
+      status,
       quizScores,
     };
   });
 
-  return { course, students, quizCount: lessonQuizzes.length };
+  return data(
+    { course, students, quizCount: lessonQuizzes.length, enrollmentDateFilter },
+    { headers: privateHeaders }
+  );
 }
 
 function progressBar(progress: number) {
@@ -164,7 +181,16 @@ function quizScoreBadge(score: number | null, passed: boolean | null) {
 export default function InstructorStudentRoster({
   loaderData,
 }: Route.ComponentProps) {
-  const { course, students, quizCount } = loaderData;
+  const { course, students, quizCount, enrollmentDateFilter } = loaderData;
+  const hasDateRange = enrollmentDateFilter.kind === "range";
+  const filterError =
+    enrollmentDateFilter.kind === "invalid" ? enrollmentDateFilter.error : null;
+  const emptyMessage =
+    filterError ??
+    (hasDateRange
+      ? "No students enrolled in this date range."
+      : "No students enrolled in this course yet.");
+  const rosterPath = `/instructor/${course.id}/students`;
 
   return (
     <div className="mx-auto max-w-7xl p-6 lg:p-8">
@@ -192,33 +218,61 @@ export default function InstructorStudentRoster({
         Back to Course Editor
       </Link>
 
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold">Student Roster</h1>
-        <p className="mt-1 text-muted-foreground">
-          Enrolled students for {course.title}
-        </p>
+      <div className="mb-8 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Student Roster</h1>
+          <p className="mt-1 text-muted-foreground">
+            Enrolled students for {course.title}
+          </p>
+        </div>
+        <Button variant="outline" asChild>
+          <Link to={`/instructor/${course.id}/analytics`}>Analytics</Link>
+        </Button>
       </div>
 
-      <div className="mb-4 flex items-center gap-4 text-sm text-muted-foreground">
-        <span className="flex items-center gap-1.5">
-          <Users className="size-4" />
-          {students.length} {students.length === 1 ? "student" : "students"}{" "}
-          enrolled
-        </span>
-        {quizCount > 0 && (
-          <span className="flex items-center gap-1.5">
-            <Award className="size-4" />
-            {quizCount} {quizCount === 1 ? "quiz" : "quizzes"}
-          </span>
+      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        {enrollmentDateFilter.kind !== "invalid" && (
+          <p className="font-medium">
+            {formatEnrollmentDateFilter(enrollmentDateFilter)}
+          </p>
+        )}
+        {enrollmentDateFilter.kind !== "all" && (
+          <Link
+            to={rosterPath}
+            className="text-primary underline underline-offset-4"
+          >
+            Clear enrollment dates
+          </Link>
         )}
       </div>
+
+      {!filterError && (
+        <div className="mb-4 flex items-center gap-4 text-sm text-muted-foreground">
+          <span className="flex items-center gap-1.5">
+            <Users className="size-4" />
+            {students.length} {students.length === 1 ? "student" : "students"}{" "}
+            enrolled
+          </span>
+          {quizCount > 0 && (
+            <span className="flex items-center gap-1.5">
+              <Award className="size-4" />
+              {quizCount} {quizCount === 1 ? "quiz" : "quizzes"}
+            </span>
+          )}
+        </div>
+      )}
 
       {students.length === 0 ? (
         <Card>
           <CardContent className="py-8 text-center">
             <Users className="mx-auto mb-3 size-8 text-muted-foreground/50" />
-            <p className="text-muted-foreground">
-              No students enrolled in this course yet.
+            <p
+              role={filterError ? "alert" : undefined}
+              className={
+                filterError ? "text-destructive" : "text-muted-foreground"
+              }
+            >
+              {emptyMessage}
             </p>
           </CardContent>
         </Card>
@@ -233,7 +287,7 @@ export default function InstructorStudentRoster({
                       Student
                     </th>
                     <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                      Enrolled
+                      {hasDateRange ? "Enrolled (UTC)" : "Enrolled"}
                     </th>
                     <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
                       Progress
@@ -256,6 +310,7 @@ export default function InstructorStudentRoster({
                       year: "numeric",
                       month: "short",
                       day: "numeric",
+                      timeZone: hasDateRange ? "UTC" : undefined,
                     });
 
                     return (
@@ -280,11 +335,11 @@ export default function InstructorStudentRoster({
                           {progressBar(student.progress)}
                         </td>
                         <td className="px-4 py-3">
-                          {student.completedAt ? (
+                          {student.status === "completed" ? (
                             <span className="inline-flex items-center rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/30 dark:text-green-400">
                               Completed
                             </span>
-                          ) : student.progress > 0 ? (
+                          ) : student.status === "started" ? (
                             <span className="inline-flex items-center rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-800 dark:bg-blue-900/30 dark:text-blue-400">
                               In Progress
                             </span>

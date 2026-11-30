@@ -9,7 +9,7 @@ export const opencode: Recipe = {
   choice: { agent: "opencode", provider: "anthropic" },
   install: () => npmTool("opencode", "opencode-ai", VERSION),
   env: ({ key }) => ({ ANTHROPIC_API_KEY: key }),
-  promptArgs: (prompt) => ["run", prompt],
+  promptArgs: (prompt) => ["run", "--print-logs", prompt],
   modelPath: /^\/v1\/messages$/,
 };
 

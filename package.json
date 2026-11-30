@@ -1,7 +1,7 @@
 {
   "name": "cadence-course-platform",
   "private": true,
-  "description": "An awesome horse platform",
+  "description": "An awesome course platform",
   "type": "module",
   "scripts": {
     "cherry-pick": "ai-hero-cli cherry-pick --branch=live-run-through --upstream=https://github.com/ai-hero-dev/ai-coding-crash-course.git",
@@ -14,6 +14,7 @@
     "request-logger:e2e": "tsx request-logger/e2e/run.ts",
     "typecheck": "react-router typegen && tsc",
     "test": "vitest run",
+    "test:smoke": "npm run build && node scripts/course-app-smoke.mjs",
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
     "db:seed": "tsx scripts/seed.ts",
