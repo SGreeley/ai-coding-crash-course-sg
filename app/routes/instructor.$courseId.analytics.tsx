@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Route } from "./+types/instructor.$courseId.analytics";
 import { CourseCompletionSummary } from "~/components/course-completion-summary";
 import { CourseLessonProgress } from "~/components/course-lesson-progress";
+import { MonthlyEnrollmentTable } from "~/components/monthly-enrollment-table";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { requireStaff } from "~/lib/access.server";
@@ -16,6 +17,7 @@ import {
 } from "~/services/courseAnalytics.server";
 import { getCourseById } from "~/services/courseService";
 import { getCourseEnrolledStudents } from "~/services/enrollmentService";
+import { getMonthlyEnrollments } from "~/services/monthlyEnrollmentAnalytics.server";
 
 const courseParams = z.object({ courseId: z.coerce.number().int().positive() });
 const privateHeaders = { "Cache-Control": "private, no-store" };
@@ -66,6 +68,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       lessonProgress: courseProgress
         ? getCourseLessonProgress(courseProgress)
         : null,
+      monthlyEnrollments: getMonthlyEnrollments(
+        selectedEnrollments,
+        enrollmentDateFilter
+      ),
     },
     { headers: privateHeaders }
   );
@@ -80,6 +86,7 @@ export default function InstructorCourseAnalytics({
     enrollmentTotal,
     courseCompletion,
     lessonProgress,
+    monthlyEnrollments,
   } = loaderData;
   const { start, end } = enrollmentDateFilter;
   const hasDateRange = enrollmentDateFilter.kind === "range";
@@ -192,6 +199,7 @@ export default function InstructorCourseAnalytics({
             </>
           )}
         </div>
+        <MonthlyEnrollmentTable monthlyEnrollments={monthlyEnrollments} />
       </section>
       {courseCompletion && (
         <CourseCompletionSummary completion={courseCompletion} />

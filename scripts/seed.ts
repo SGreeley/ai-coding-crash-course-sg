@@ -100,7 +100,7 @@ function seedData() {
       role: UserRole.Instructor,
       avatarUrl: "https://api.dicebear.com/9.x/avataaars/svg?seed=sarah",
       bio: "Senior TypeScript engineer with 10 years of experience building large-scale web applications. Previously at Stripe and Vercel. Passionate about type safety and developer tooling.",
-      createdAt: daysAgo(100),
+      createdAt: daysAgo(130),
     })
     .returning()
     .all();
@@ -147,7 +147,7 @@ function seedData() {
         email: "liam.thompson@student.dev",
         role: UserRole.Student,
         avatarUrl: "https://api.dicebear.com/9.x/avataaars/svg?seed=liam",
-        createdAt: daysAgo(30),
+        createdAt: daysAgo(120),
       },
       {
         name: "Sophia Davis",
@@ -196,6 +196,7 @@ function seedData() {
 
   // ─── Course 1: Introduction to TypeScript (Sarah Chen) ───
 
+  const typescriptCourseAge = 120;
   const [course1] = db
     .insert(schema.courses)
     .values({
@@ -238,7 +239,7 @@ By the end of this course, you'll understand why TypeScript has become the defau
       status: CourseStatus.Published,
       coverImageUrl: "/images/course-typescript.svg",
       price: 4999,
-      createdAt: daysAgo(90),
+      createdAt: daysAgo(typescriptCourseAge),
       updatedAt: daysAgo(10),
     })
     .returning()
@@ -619,7 +620,7 @@ Practice by converting an existing JavaScript project to TypeScript. Start with 
         courseId: course1.id,
         title: modData.title,
         position: mi + 1,
-        createdAt: daysAgo(90 - mi),
+        createdAt: daysAgo(typescriptCourseAge - mi),
       })
       .returning()
       .all();
@@ -638,7 +639,7 @@ Practice by converting an existing JavaScript project to TypeScript. Start with 
             null,
           position: li + 1,
           durationMinutes: lessonData.duration,
-          createdAt: daysAgo(90 - mi),
+          createdAt: daysAgo(typescriptCourseAge - mi),
         })
         .returning()
         .all();
@@ -1388,7 +1389,7 @@ You've completed the Building REST APIs course. You now have the skills to build
   // - Emma: enrolled in both courses (nearly complete in course 1, mid-way in course 2)
   // - James: enrolled in course 1 only (completed)
   // - Olivia: enrolled in both courses (just started course 1, mid-way in course 2)
-  // - Liam: enrolled in course 2 only (just started, abandoned)
+  // - Liam: staff-granted early enrollment in course 1 (not started), just started course 2
   // - Sophia: enrolled in course 1 only (recently enrolled, barely started)
 
   db.insert(schema.enrollments)
@@ -1403,12 +1404,14 @@ You've completed the Building REST APIs course. You now have the skills to build
       },
       { userId: students[2].id, courseId: course1.id, enrolledAt: daysAgo(35) },
       { userId: students[2].id, courseId: course2.id, enrolledAt: daysAgo(30) },
+      // The 65 days before the next course 1 enrollment span a full UTC month.
+      { userId: students[3].id, courseId: course1.id, enrolledAt: daysAgo(115) },
       { userId: students[3].id, courseId: course2.id, enrolledAt: daysAgo(25) },
       { userId: students[4].id, courseId: course1.id, enrolledAt: daysAgo(15) },
     ])
     .run();
 
-  console.log("Created 7 enrollments.");
+  console.log("Created 8 enrollments.");
 
   // ─── Course Feedback ───
   const [emma, james, olivia, liam, sophia] = students;
@@ -2011,7 +2014,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     `  Courses: 2 (${course1LessonIds.length} + ${course2LessonIds.length} lessons)`
   );
   console.log("  Quizzes: 3");
-  console.log("  Enrollments: 7");
+  console.log("  Enrollments: 8");
   console.log("  Course ratings: 5");
   console.log("  Lesson comments: 15 (4 questions awaiting an answer)");
   console.log("  Purchases: 6 (5 individual + 1 team)");
