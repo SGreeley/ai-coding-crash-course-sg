@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
@@ -43,6 +44,7 @@ function slugify(title: string): string {
 function resetDatabase() {
   // Drop and recreate tables for a clean seed
   sqlite.exec(`
+    DROP TABLE IF EXISTS comments;
     DROP TABLE IF EXISTS video_watch_events;
     DROP TABLE IF EXISTS quiz_answers;
     DROP TABLE IF EXISTS quiz_attempts;
@@ -1413,6 +1415,9 @@ You've completed the Building REST APIs course. You now have the skills to build
   const typescriptCourseId = course1.id;
   const apiCourseId = course2.id;
   const feedbackDate = (days: number) => Date.parse(daysAgo(days));
+  const emmaReviewId = randomUUID();
+  const siteDiscussionId = randomUUID();
+  const classDiscussionId = randomUUID();
 
   db.insert(schema.courseRatings)
     .values([
@@ -1427,7 +1432,7 @@ You've completed the Building REST APIs course. You now have the skills to build
   db.insert(schema.courseRatingPublications)
     .values([
       {
-        id: "seed-typescript-james-review",
+        id: randomUUID(),
         courseId: typescriptCourseId,
         userId: james.id,
         body: "The **type narrowing** examples helped me use TypeScript at work.",
@@ -1436,7 +1441,7 @@ You've completed the Building REST APIs course. You now have the skills to build
         publishedAt: feedbackDate(9),
       },
       {
-        id: "seed-typescript-emma-review",
+        id: emmaReviewId,
         courseId: typescriptCourseId,
         userId: emma.id,
         body: "The generics quiz helped. I'd like another practice exercise before the advanced module.",
@@ -1449,8 +1454,8 @@ You've completed the Building REST APIs course. You now have the skills to build
 
   db.insert(schema.courseRatingReplies)
     .values({
-      id: "seed-typescript-instructor-review-reply",
-      publicationId: "seed-typescript-emma-review",
+      id: randomUUID(),
+      publicationId: emmaReviewId,
       authorId: instructor1.id,
       authorRole: UserRole.Instructor,
       body: "Try rewriting the utility types example with a different data shape.",
@@ -1471,7 +1476,7 @@ You've completed the Building REST APIs course. You now have the skills to build
   db.insert(schema.courseFeedbackMessages)
     .values([
       {
-        id: "seed-typescript-site-discussion",
+        id: siteDiscussionId,
         courseId: typescriptCourseId,
         authorId: james.id,
         authorRole: UserRole.Student,
@@ -1480,17 +1485,17 @@ You've completed the Building REST APIs course. You now have the skills to build
         postedAt: feedbackDate(6),
       },
       {
-        id: "seed-typescript-admin-reply",
+        id: randomUUID(),
         courseId: typescriptCourseId,
         authorId: admin.id,
         authorRole: UserRole.Admin,
-        parentId: "seed-typescript-site-discussion",
+        parentId: siteDiscussionId,
         audience: "site",
         body: "Thanks for sharing what helped you get started.",
         postedAt: feedbackDate(5),
       },
       {
-        id: "seed-typescript-class-discussion",
+        id: classDiscussionId,
         courseId: typescriptCourseId,
         authorId: instructor1.id,
         authorRole: UserRole.Instructor,
@@ -1499,17 +1504,17 @@ You've completed the Building REST APIs course. You now have the skills to build
         postedAt: feedbackDate(5),
       },
       {
-        id: "seed-typescript-student-reply",
+        id: randomUUID(),
         courseId: typescriptCourseId,
         authorId: sophia.id,
         authorRole: UserRole.Student,
-        parentId: "seed-typescript-class-discussion",
+        parentId: classDiscussionId,
         audience: "enrolled",
         body: "I'd like to walk through the narrowing exercise.",
         postedAt: feedbackDate(4),
       },
       {
-        id: "seed-typescript-instructor-message",
+        id: randomUUID(),
         courseId: typescriptCourseId,
         authorId: sophia.id,
         authorRole: UserRole.Student,
@@ -1519,7 +1524,7 @@ You've completed the Building REST APIs course. You now have the skills to build
         postedAt: feedbackDate(3),
       },
       {
-        id: "seed-typescript-private-rating-comment",
+        id: randomUUID(),
         courseId: typescriptCourseId,
         authorId: olivia.id,
         authorRole: UserRole.Student,
@@ -1530,7 +1535,7 @@ You've completed the Building REST APIs course. You now have the skills to build
         postedAt: feedbackDate(2),
       },
       {
-        id: "seed-typescript-admin-message",
+        id: randomUUID(),
         courseId: typescriptCourseId,
         authorId: liam.id,
         authorRole: UserRole.Student,
@@ -1543,6 +1548,137 @@ You've completed the Building REST APIs course. You now have the skills to build
     .run();
 
   console.log("Created 5 course ratings and sample feedback for all four audiences.");
+
+  // ─── Lesson Comments ───
+  // Covers every state the Q&A feature can be in, so the instructor queue and
+  // the lesson thread both have something real to render: answered threads,
+  // questions still waiting (two of them stale enough to flag), a question only
+  // another student replied to (still unanswered), an edited comment, and a
+  // deleted question kept as a tombstone because it has a reply.
+  // Only enrolled students comment.
+
+  function comment(values: typeof schema.comments.$inferInsert) {
+    const [row] = db.insert(schema.comments).values(values).returning().all();
+    return row;
+  }
+
+  // Answered: student asks, Sarah answers, student confirms.
+  const c1q1 = comment({
+    lessonId: course1LessonIds[2],
+    userId: students[0].id,
+    body: "I'm getting `tsc: command not found` when I run the compile step. Did I miss an install somewhere?",
+    createdAt: daysAgo(30),
+  });
+  comment({
+    lessonId: course1LessonIds[2],
+    userId: instructor1.id,
+    parentId: c1q1.id,
+    body: "That usually means TypeScript is installed locally but not on your PATH. Two options:\n\n```bash\nnpx tsc --version\n```\n\nor install it globally with `npm i -g typescript`. I'd stick with `npx` — it keeps the version pinned to the project.",
+    createdAt: daysAgo(29),
+  });
+  comment({
+    lessonId: course1LessonIds[2],
+    userId: students[0].id,
+    parentId: c1q1.id,
+    body: "`npx` did it. Thank you!",
+    createdAt: daysAgo(29),
+  });
+
+  // Waiting, and stale enough to flag amber in the queue.
+  comment({
+    lessonId: course1LessonIds[7],
+    userId: students[2].id,
+    body: "Why does this fail to infer? I expected `T` to come out as `string`.\n\n```typescript\nfunction first<T>(items: T[]): T {\n  return items[0];\n}\n\nconst x = first([]);\n```",
+    createdAt: daysAgo(6),
+  });
+
+  // Waiting, but posted today — should look calm in the queue.
+  comment({
+    lessonId: course1LessonIds[4],
+    userId: students[4].id,
+    body: "Is there a reason to prefer `interface` over `type` here, or is it purely style?",
+    createdAt: daysAgo(1),
+  });
+
+  // Another student replied, but no staff has — still counts as unanswered.
+  const c1q4 = comment({
+    lessonId: course1LessonIds[3],
+    userId: students[1].id,
+    body: "Does strict mode change anything about how this example behaves?",
+    createdAt: daysAgo(4),
+  });
+  comment({
+    lessonId: course1LessonIds[3],
+    userId: students[0].id,
+    parentId: c1q4.id,
+    body: "I think it only affects the null checks, but I'd like a second opinion too.",
+    createdAt: daysAgo(4),
+  });
+
+  // Edited by its author — renders an "(edited)" marker.
+  const c1q5 = comment({
+    lessonId: course1LessonIds[0],
+    userId: students[1].id,
+    body: "Coming from JavaScript, how much of this will feel familiar? (Edited to add: I've used JSDoc types before.)",
+    createdAt: daysAgo(40),
+    editedAt: daysAgo(39),
+  });
+  comment({
+    lessonId: course1LessonIds[0],
+    userId: instructor1.id,
+    parentId: c1q5.id,
+    body: "Most of it. If you've written JSDoc types you already understand the mental model — the syntax is just less noisy.",
+    createdAt: daysAgo(39),
+  });
+
+  // Deleted question that keeps its reply — renders as a tombstone.
+  const c1q6 = comment({
+    lessonId: course1LessonIds[1],
+    userId: students[4].id,
+    body: "Posted this on the wrong lesson, sorry!",
+    createdAt: daysAgo(12),
+    deletedAt: daysAgo(12),
+  });
+  comment({
+    lessonId: course1LessonIds[1],
+    userId: instructor1.id,
+    parentId: c1q6.id,
+    body: "No problem at all — asked and answered over on the generics lesson.",
+    createdAt: daysAgo(12),
+  });
+
+  // Course 2: waiting a long time.
+  comment({
+    lessonId: course2LessonIds[2],
+    userId: students[3].id,
+    body: "When would you return a 422 instead of a 400? The distinction still isn't clicking for me.",
+    createdAt: daysAgo(9),
+  });
+
+  // Course 2: answered by an admin rather than the owning instructor.
+  const c2q2 = comment({
+    lessonId: course2LessonIds[0],
+    userId: students[2].id,
+    body: "Are the example requests in this lesson hitting a real API, or is it all mocked?",
+    createdAt: daysAgo(14),
+  });
+  comment({
+    lessonId: course2LessonIds[0],
+    userId: admin.id,
+    parentId: c2q2.id,
+    body: "All mocked — nothing leaves your machine. The repo linked on the lesson has the fixtures.",
+    createdAt: daysAgo(13),
+  });
+
+  // An instructor's own top-level post never queues up as work for themselves.
+  comment({
+    lessonId: course2LessonIds[1],
+    userId: instructor2.id,
+    body: "Heads up: the status code table was updated this week to include 418. Refresh if you cached the old one.",
+    createdAt: daysAgo(7),
+  });
+
+  console.log("Created 15 lesson comments across 9 threads.");
 
   // ─── Lesson Progress ───
 
@@ -1742,7 +1878,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[0].id, // Emma — bought course 1 individually
       courseId: course1.id,
-      pricePaid: 4999,
+      amountPaid: 4999,
       country: "US",
       createdAt: daysAgo(50),
     })
@@ -1753,7 +1889,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[0].id, // Emma — bought course 2 individually
       courseId: course2.id,
-      pricePaid: 5999,
+      amountPaid: 5999,
       country: "US",
       createdAt: daysAgo(40),
     })
@@ -1763,7 +1899,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[1].id, // James — bought course 1 with PPP discount (India)
       courseId: course1.id,
-      pricePaid: 2500,
+      amountPaid: 2500,
       country: "IN",
       createdAt: daysAgo(45),
     })
@@ -1773,7 +1909,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[2].id, // Olivia — bought course 1 individually
       courseId: course1.id,
-      pricePaid: 4999,
+      amountPaid: 4999,
       country: "US",
       createdAt: daysAgo(35),
     })
@@ -1783,7 +1919,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[4].id, // Sophia — bought course 1 individually
       courseId: course1.id,
-      pricePaid: 4999,
+      amountPaid: 4999,
       country: "US",
       createdAt: daysAgo(15),
     })
@@ -1815,7 +1951,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: bossy.id,
       courseId: course2.id,
-      pricePaid: 5999 * 5,
+      amountPaid: 5999 * 5,
       country: "US",
       createdAt: daysAgo(30),
     })
@@ -1876,6 +2012,8 @@ You've completed the Building REST APIs course. You now have the skills to build
   );
   console.log("  Quizzes: 3");
   console.log("  Enrollments: 7");
+  console.log("  Course ratings: 5");
+  console.log("  Lesson comments: 15 (4 questions awaiting an answer)");
   console.log("  Purchases: 6 (5 individual + 1 team)");
   console.log("  Teams: 1 (with 5 coupons)");
 }

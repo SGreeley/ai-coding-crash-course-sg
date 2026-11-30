@@ -50,6 +50,13 @@
       "when": 1795932430107,
       "tag": "0006_course_feedback_audiences",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1795998698824,
+      "tag": "0007_integrate_lesson_discussions",
+      "breakpoints": true
     }
   ]
 }
