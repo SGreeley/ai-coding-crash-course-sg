@@ -2,11 +2,16 @@ import { useEffect, useState } from "react";
 import { data, Form, Link, useLocation } from "react-router";
 import { z } from "zod";
 import type { Route } from "./+types/instructor.$courseId.analytics";
+import { CourseCompletionSummary } from "~/components/course-completion-summary";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { requireStaff } from "~/lib/access.server";
 import { parseEnrollmentDateFilter } from "~/lib/enrollment-date-filter";
 import { parseParams } from "~/lib/validation";
+import {
+  getCourseAnalyticsProgress,
+  getCourseCompletion,
+} from "~/services/courseAnalytics.server";
 import { getCourseById } from "~/services/courseService";
 import { getCourseEnrolledStudents } from "~/services/enrollmentService";
 
@@ -43,11 +48,19 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       ? null
       : getCourseEnrolledStudents(course.id, enrollmentDateFilter);
 
+  const courseProgress =
+    selectedEnrollments &&
+    getCourseAnalyticsProgress(course.id, selectedEnrollments);
+
   return data(
     {
       course: { id: course.id, title: course.title },
       enrollmentDateFilter,
       enrollmentTotal: selectedEnrollments?.length ?? null,
+      courseCompletion:
+        selectedEnrollments && courseProgress
+          ? getCourseCompletion(selectedEnrollments, courseProgress)
+          : null,
     },
     { headers: privateHeaders }
   );
@@ -56,7 +69,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 export default function InstructorCourseAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { course, enrollmentDateFilter, enrollmentTotal } = loaderData;
+  const { course, enrollmentDateFilter, enrollmentTotal, courseCompletion } =
+    loaderData;
   const { start, end } = enrollmentDateFilter;
   const { key: locationKey } = useLocation();
   const [startInput, setStartInput] = useState(start);
@@ -162,6 +176,9 @@ export default function InstructorCourseAnalytics({
           )}
         </div>
       </section>
+      {courseCompletion && (
+        <CourseCompletionSummary completion={courseCompletion} />
+      )}
     </div>
   );
 }
