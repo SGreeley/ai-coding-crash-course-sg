@@ -19,5 +19,6 @@ export const opencodeOpenAI: Recipe = {
   name: "opencode/openai",
   choice: { agent: "opencode", provider: "openai" },
   env: ({ key }) => ({ OPENAI_API_KEY: key }),
+  promptArgs: (prompt) => ["run", "--print-logs", prompt],
   modelPath: /^\/v1\/(responses|chat\/completions)$/,
 };
