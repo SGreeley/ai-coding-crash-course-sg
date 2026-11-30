@@ -6,6 +6,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Cadence is a full-stack course platform (a mini Udemy) used as the exercise repo for the AI Coding Crash Course. Instructors publish courses made of modules and lessons; students enrol, watch videos, track progress, take quizzes, leave comments, and rate courses. Purchasing-power parity, coupons, and team seats round out the commerce side.
 
+## Agent skills
+
+- For specs and tickets, read the [issue tracker guide](docs/agents/issue-tracker.md).
+- Before assigning a triage label, read the [label mapping](docs/agents/triage-labels.md).
+- For project terminology and design decisions, read the [domain guide](docs/agents/domain.md).
+
 ## Development Commands
 
 | Command                  | What it does                                                    |
