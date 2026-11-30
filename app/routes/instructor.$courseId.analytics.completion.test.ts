@@ -50,10 +50,10 @@ async function loadAnalytics(query = "") {
   });
 }
 
-function addModule(courseId = base.course.id) {
+function addModule(courseId = base.course.id, position = 0) {
   return testDb
     .insert(modules)
-    .values({ courseId, title: "Current module", position: 0 })
+    .values({ courseId, title: `Module ${position + 1}`, position })
     .returning()
     .get();
 }
@@ -270,4 +270,83 @@ it("uses current lessons and current progress for the selected course and enroll
   expect(afterFinishingLesson.data.courseCompletion).toEqual(
     before.data.courseCompletion
   );
+});
+
+it("reports lesson completions and unfinished transitions in course order for the selected students", async () => {
+  const secondModule = addModule(base.course.id, 1);
+  const firstModule = addModule();
+  const third = addLesson(secondModule.id);
+  const second = addLesson(firstModule.id, 1);
+  const first = addLesson(firstModule.id);
+  const startedFirst = addStudent("Started");
+  const skippedAhead = addStudent("Skipped");
+  const notStarted = addStudent("Waiting");
+  const outsideRange = addStudent("Outside");
+
+  testDb
+    .insert(enrollments)
+    .values([
+      ...[base.user, startedFirst, skippedAhead, notStarted].map((student) => ({
+        userId: student.id,
+        courseId: base.course.id,
+        enrolledAt: "2026-05-19T12:00:00.000Z",
+      })),
+      {
+        userId: outsideRange.id,
+        courseId: base.course.id,
+        enrolledAt: "2026-06-01T00:00:00.000Z",
+      },
+    ])
+    .run();
+
+  const completed = LessonProgressStatus.Completed;
+  const inProgress = LessonProgressStatus.InProgress;
+  testDb
+    .insert(lessonProgress)
+    .values([
+      { userId: base.user.id, lessonId: first.id, status: completed },
+      { userId: base.user.id, lessonId: second.id, status: completed },
+      { userId: base.user.id, lessonId: second.id, status: completed },
+      { userId: startedFirst.id, lessonId: first.id, status: inProgress },
+      {
+        userId: notStarted.id,
+        lessonId: first.id,
+        status: LessonProgressStatus.NotStarted,
+      },
+      { userId: skippedAhead.id, lessonId: second.id, status: inProgress },
+      {
+        userId: skippedAhead.id,
+        lessonId: third.id,
+        status: completed,
+        completedAt: "2026-06-01T18:00:00.000Z",
+      },
+      { userId: skippedAhead.id, lessonId: third.id, status: inProgress },
+      { userId: outsideRange.id, lessonId: third.id, status: completed },
+    ])
+    .run();
+
+  const analytics = await loadAnalytics("?start=2026-05-01&end=2026-05-31");
+
+  expect(analytics.data).toMatchObject({
+    lessonProgress: [
+      {
+        lessonTitle: "Lesson 1",
+        moduleTitle: "Module 1",
+        completed: 1,
+        reachedWithoutCompleting: 1,
+      },
+      {
+        lessonTitle: "Lesson 2",
+        moduleTitle: "Module 1",
+        completed: 1,
+        reachedWithoutCompleting: 0,
+      },
+      {
+        lessonTitle: "Lesson 1",
+        moduleTitle: "Module 2",
+        completed: 1,
+        reachedWithoutCompleting: 1,
+      },
+    ],
+  });
 });

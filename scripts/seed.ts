@@ -1725,11 +1725,12 @@ You've completed the Building REST APIs course. You now have the skills to build
     markComplete(students[1].id, course1LessonIds[i], 45 - i);
   }
 
-  // Olivia (students[2]) — just started course 1 (3 lessons done)
+  // Olivia (students[2]) — completed the first module, then skipped ahead
   for (let i = 0; i < 3; i++) {
     markComplete(students[2].id, course1LessonIds[i], 30 - i);
   }
   markInProgress(students[2].id, course1LessonIds[3]);
+  markComplete(students[2].id, course1LessonIds[5], 25);
 
   // Olivia — mid-way through course 2 (8 lessons done)
   for (let i = 0; i < 8; i++) {
@@ -1741,9 +1742,8 @@ You've completed the Building REST APIs course. You now have the skills to build
     markComplete(students[3].id, course2LessonIds[i], 22 - i);
   }
 
-  // Sophia (students[4]) — barely started course 1 (1 lesson done)
-  markComplete(students[4].id, course1LessonIds[0], 12);
-  markInProgress(students[4].id, course1LessonIds[1]);
+  // Sophia (students[4]) — started the first lesson of course 1
+  markInProgress(students[4].id, course1LessonIds[0]);
 
   console.log("Created lesson progress records.");
 

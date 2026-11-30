@@ -3,6 +3,7 @@ import { data, Form, Link, useLocation } from "react-router";
 import { z } from "zod";
 import type { Route } from "./+types/instructor.$courseId.analytics";
 import { CourseCompletionSummary } from "~/components/course-completion-summary";
+import { CourseLessonProgress } from "~/components/course-lesson-progress";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { requireStaff } from "~/lib/access.server";
@@ -11,6 +12,7 @@ import { parseParams } from "~/lib/validation";
 import {
   getCourseAnalyticsProgress,
   getCourseCompletion,
+  getCourseLessonProgress,
 } from "~/services/courseAnalytics.server";
 import { getCourseById } from "~/services/courseService";
 import { getCourseEnrolledStudents } from "~/services/enrollmentService";
@@ -61,6 +63,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
         selectedEnrollments && courseProgress
           ? getCourseCompletion(selectedEnrollments, courseProgress)
           : null,
+      lessonProgress: courseProgress
+        ? getCourseLessonProgress(courseProgress)
+        : null,
     },
     { headers: privateHeaders }
   );
@@ -69,8 +74,13 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 export default function InstructorCourseAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { course, enrollmentDateFilter, enrollmentTotal, courseCompletion } =
-    loaderData;
+  const {
+    course,
+    enrollmentDateFilter,
+    enrollmentTotal,
+    courseCompletion,
+    lessonProgress,
+  } = loaderData;
   const { start, end } = enrollmentDateFilter;
   const hasDateRange = enrollmentDateFilter.kind === "range";
   const rosterPath = `/instructor/${course.id}/students`;
@@ -185,6 +195,12 @@ export default function InstructorCourseAnalytics({
       </section>
       {courseCompletion && (
         <CourseCompletionSummary completion={courseCompletion} />
+      )}
+      {lessonProgress && (
+        <CourseLessonProgress
+          rows={lessonProgress}
+          hasEnrollments={enrollmentTotal !== 0}
+        />
       )}
     </div>
   );

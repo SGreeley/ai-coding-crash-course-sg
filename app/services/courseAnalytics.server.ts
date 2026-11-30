@@ -134,3 +134,35 @@ export function getCourseCompletion(
     rate: completed / selectedEnrollments.length,
   };
 }
+
+export function getCourseLessonProgress({
+  currentLessons,
+  progressByStudent,
+}: ReturnType<typeof getCourseAnalyticsProgress>) {
+  const rows = currentLessons.map(({ lessonId, lessonTitle, moduleTitle }) => ({
+    lessonId,
+    lessonTitle,
+    moduleTitle,
+    completed: 0,
+    reachedWithoutCompleting: 0,
+  }));
+
+  for (const [index, row] of rows.entries()) {
+    const previousLesson = rows[index - 1];
+    for (const progress of progressByStudent.values()) {
+      const status = progress.get(row.lessonId);
+      if (status === LessonProgressStatus.Completed) {
+        row.completed++;
+      } else if (
+        previousLesson
+          ? progress.get(previousLesson.lessonId) ===
+            LessonProgressStatus.Completed
+          : status === LessonProgressStatus.InProgress
+      ) {
+        row.reachedWithoutCompleting++;
+      }
+    }
+  }
+
+  return rows;
+}
