@@ -1,7 +1,6 @@
-import { RouterContextProvider } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
 import { enrollments, UserRole, users } from "~/db/schema";
-import { setCurrentUserId } from "~/lib/session";
+import { instructorCourseRequest } from "~/test/instructor-course-request";
 import { createTestDb, seedBaseData } from "~/test/setup";
 
 let testDb: ReturnType<typeof createTestDb>;
@@ -48,24 +47,14 @@ beforeEach(() => {
 });
 
 async function loadAnalytics(query = "") {
-  const courseId = String(base.course.id);
-  const url = new URL(
-    `http://localhost/instructor/${courseId}/analytics${query}`
+  return loader(
+    await instructorCourseRequest(
+      base.course.id,
+      "analytics",
+      base.instructor.id,
+      query
+    )
   );
-  const dataUrl = new URL(`${url.pathname}.data${url.search}`, url);
-  const cookie = await setCurrentUserId(
-    new Request(dataUrl),
-    base.instructor.id
-  );
-  return loader({
-    context: new RouterContextProvider(),
-    params: { courseId },
-    pattern: "/instructor/:courseId/analytics",
-    request: new Request(dataUrl, {
-      headers: { Cookie: cookie.split(";")[0] },
-    }),
-    url,
-  });
 }
 
 it("reports all enrollment months in UTC order, including a month with no enrollments", async () => {

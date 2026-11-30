@@ -1,4 +1,3 @@
-import { RouterContextProvider } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   courses,
@@ -7,9 +6,8 @@ import {
   UserRole,
   users,
 } from "~/db/schema";
-import { setCurrentUserId } from "~/lib/session";
+import { instructorCourseRequest } from "~/test/instructor-course-request";
 import { createTestDb, seedBaseData } from "~/test/setup";
-import { loader } from "./instructor.$courseId.analytics";
 
 let testDb: ReturnType<typeof createTestDb>;
 let base: ReturnType<typeof seedBaseData>;
@@ -20,29 +18,17 @@ vi.mock("~/db", () => ({
   },
 }));
 
+import { loader } from "./instructor.$courseId.analytics";
+
 beforeEach(() => {
   testDb = createTestDb();
   base = seedBaseData(testDb);
 });
 
 async function loadAnalytics(userId: number | null, query = "") {
-  const courseId = String(base.course.id);
-  const url = new URL(
-    `http://localhost/instructor/${courseId}/analytics${query}`
+  return loader(
+    await instructorCourseRequest(base.course.id, "analytics", userId, query)
   );
-  const dataUrl = new URL(`${url.pathname}.data${url.search}`, url);
-  const headers = new Headers();
-  if (userId !== null) {
-    const cookie = await setCurrentUserId(new Request(dataUrl), userId);
-    headers.set("Cookie", cookie.split(";")[0]);
-  }
-  return loader({
-    context: new RouterContextProvider(),
-    params: { courseId },
-    pattern: "/instructor/:courseId/analytics",
-    request: new Request(dataUrl, { headers }),
-    url,
-  });
 }
 
 it("reports aggregate enrollment for the owning instructor, including completed enrollments and scoped to the course", async () => {

@@ -1,13 +1,13 @@
 // ─── Monthly Enrollment Analytics ───
 // Counts the selected enrollments across consecutive UTC calendar months.
 
-import type { parseEnrollmentDateFilter } from "~/lib/enrollment-date-filter";
+import type { EnrollmentDateFilter } from "~/lib/enrollment-date-filter";
 
 export function getMonthlyEnrollments(
-  selectedEnrollments: ReadonlyArray<{ enrolledAt: string }> | null,
-  filter: ReturnType<typeof parseEnrollmentDateFilter>
+  selectedEnrollments: ReadonlyArray<{ enrolledAt: string }>,
+  filter: EnrollmentDateFilter
 ) {
-  if (!selectedEnrollments?.length) return [];
+  if (!selectedEnrollments.length) return [];
 
   const counts = new Map<string, number>();
   for (const { enrolledAt } of selectedEnrollments) {

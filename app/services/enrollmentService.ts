@@ -155,7 +155,7 @@ export function getCourseEnrolledStudents(
         )
       : course;
 
-  return db
+  const query = db
     .select({
       enrollmentId: enrollments.id,
       userId: enrollments.userId,
@@ -163,6 +163,16 @@ export function getCourseEnrolledStudents(
       completedAt: enrollments.completedAt,
     })
     .from(enrollments)
-    .where(selection)
-    .all();
+    .where(selection);
+
+  if (!filter) return query.all();
+
+  // A selected student belongs to the earliest enrollment within the date filter.
+  const rows = query.orderBy(enrollments.enrolledAt, enrollments.id).all();
+  const selectedStudents = new Set<number>();
+  return rows.filter(({ userId }) => {
+    if (selectedStudents.has(userId)) return false;
+    selectedStudents.add(userId);
+    return true;
+  });
 }

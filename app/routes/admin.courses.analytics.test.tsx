@@ -9,9 +9,8 @@ import {
   users,
 } from "~/db/schema";
 import { setCurrentUserId } from "~/lib/session";
+import { instructorCourseRequest } from "~/test/instructor-course-request";
 import { createTestDb, seedBaseData } from "~/test/setup";
-import AdminCourses, { loader as loadAdminCourses } from "./admin.courses";
-import { loader as loadAnalytics } from "./instructor.$courseId.analytics";
 
 let testDb: ReturnType<typeof createTestDb>;
 let base: ReturnType<typeof seedBaseData>;
@@ -21,6 +20,9 @@ vi.mock("~/db", () => ({
     return testDb;
   },
 }));
+
+import AdminCourses, { loader as loadAdminCourses } from "./admin.courses";
+import { loader as loadAnalytics } from "./instructor.$courseId.analytics";
 
 beforeEach(() => {
   testDb = createTestDb();
@@ -77,15 +79,9 @@ async function requestAnalytics(
   userId: number | null,
   suffix: string
 ) {
-  const path = `/instructor/${courseId}/analytics`;
-  const request = await requestAs(`${path}${suffix}`, userId);
-  return loadAnalytics({
-    context: new RouterContextProvider(),
-    params: { courseId: String(courseId) },
-    pattern: "/instructor/:courseId/analytics",
-    request,
-    url: new URL(path, request.url),
-  });
+  return loadAnalytics(
+    await instructorCourseRequest(courseId, "analytics", userId, "", suffix)
+  );
 }
 
 it("gives site admins a keyboard-focusable Analytics link named for each course", async () => {

@@ -1,16 +1,17 @@
-import { RouterContextProvider } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   courses,
   CourseStatus,
   enrollments,
+  lessonProgress,
+  LessonProgressStatus,
+  lessons,
+  modules,
   UserRole,
   users,
 } from "~/db/schema";
-import { setCurrentUserId } from "~/lib/session";
+import { instructorCourseRequest } from "~/test/instructor-course-request";
 import { createTestDb, seedBaseData } from "~/test/setup";
-import { loader as loadAnalytics } from "./instructor.$courseId.analytics";
-import { loader as loadRoster } from "./instructor.$courseId.students";
 
 let testDb: ReturnType<typeof createTestDb>;
 let base: ReturnType<typeof seedBaseData>;
@@ -20,6 +21,9 @@ vi.mock("~/db", () => ({
     return testDb;
   },
 }));
+
+import { loader as loadAnalytics } from "./instructor.$courseId.analytics";
+import { loader as loadRoster } from "./instructor.$courseId.students";
 
 beforeEach(() => {
   testDb = createTestDb();
@@ -38,30 +42,13 @@ function enroll(userId: number, enrolledAt: string, courseId = base.course.id) {
   testDb.insert(enrollments).values({ userId, courseId, enrolledAt }).run();
 }
 
-async function requestCourseRoute(
+function requestCourseRoute(
   route: "analytics" | "students",
   userId: number | null,
   query: string,
   suffix = ""
 ) {
-  const courseId = String(base.course.id);
-  const url = new URL(
-    `http://localhost/instructor/${courseId}/${route}${query}`
-  );
-  const requestUrl = new URL(`${url.pathname}${suffix}${url.search}`, url);
-  const headers = new Headers();
-  if (userId !== null) {
-    const cookie = await setCurrentUserId(new Request(requestUrl), userId);
-    headers.set("Cookie", cookie.split(";")[0]);
-  }
-
-  return {
-    context: new RouterContextProvider(),
-    params: { courseId },
-    pattern: `/instructor/:courseId/${route}`,
-    request: new Request(requestUrl, { headers }),
-    url,
-  };
+  return instructorCourseRequest(base.course.id, route, userId, query, suffix);
 }
 
 it("lists the dashboard's same-day students at both UTC boundaries", async () => {
@@ -111,6 +98,104 @@ it("lists the dashboard's same-day students at both UTC boundaries", async () =>
   });
   expect(analytics.data.enrollmentTotal).toBe(2);
 });
+
+it.each([
+  {
+    name: "All time",
+    query: "",
+    firstDate: "2026-04-12T00:00:00.000Z",
+    monthlyEnrollments: [
+      { month: "2026-04", count: 1 },
+      { month: "2026-05", count: 0 },
+      { month: "2026-06", count: 1 },
+    ],
+  },
+  {
+    name: "date range",
+    query: "?start=2026-05-01&end=2026-06-30",
+    firstDate: "2026-05-05T00:00:00.000Z",
+    monthlyEnrollments: [
+      { month: "2026-05", count: 1 },
+      { month: "2026-06", count: 1 },
+    ],
+  },
+])(
+  "reconciles the dashboard and roster when students have duplicate enrollment records ($name)",
+  async ({ query, firstDate, monthlyEnrollments }) => {
+    const waiting = addUser("Waiting", UserRole.Student);
+    const owner = base.instructor.id;
+    const courseId = base.course.id;
+    const courseModule = testDb
+      .insert(modules)
+      .values({ courseId, title: "Module 1", position: 0 })
+      .returning()
+      .get();
+    const lesson = testDb
+      .insert(lessons)
+      .values({ moduleId: courseModule.id, title: "Lesson 1", position: 0 })
+      .returning()
+      .get();
+    testDb
+      .insert(lessonProgress)
+      .values({
+        userId: base.user.id,
+        lessonId: lesson.id,
+        status: LessonProgressStatus.Completed,
+      })
+      .run();
+
+    const mayEnrollment = {
+      userId: base.user.id,
+      courseId,
+      enrolledAt: "2026-05-05T00:00:00.000Z",
+    };
+    const completedAt = "2026-06-03T00:00:00.000Z";
+    testDb
+      .insert(enrollments)
+      .values([
+        { ...mayEnrollment, enrolledAt: "2026-06-07T00:00:00.000Z" },
+        { ...mayEnrollment, completedAt },
+        mayEnrollment,
+        {
+          ...mayEnrollment,
+          enrolledAt: "2026-04-12T00:00:00.000Z",
+          completedAt,
+        },
+        {
+          userId: waiting.id,
+          courseId,
+          enrolledAt: "2026-06-01T00:00:00.000Z",
+        },
+      ])
+      .run();
+
+    const analytics = await loadAnalytics(
+      await requestCourseRoute("analytics", owner, query)
+    );
+    const roster = await loadRoster(
+      await requestCourseRoute("students", owner, query)
+    );
+
+    expect.soft(analytics.data).toMatchObject({
+      enrollmentTotal: 2,
+      monthlyEnrollments,
+      courseCompletion: {
+        kind: "available",
+        notStarted: 1,
+        started: 0,
+        completed: 1,
+        rate: 0.5,
+      },
+      lessonProgress: [
+        { lessonId: lesson.id, completed: 1, reachedWithoutCompleting: 0 },
+      ],
+    });
+    expect(roster.data.students).toMatchObject([
+      { userId: base.user.id, enrolledAt: firstDate, completedAt },
+      { userId: waiting.id, enrolledAt: "2026-06-01T00:00:00.000Z" },
+    ]);
+  }
+);
 
 const rosterRequestTypes = [
   { name: "page", suffix: "" },

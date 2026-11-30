@@ -6,7 +6,10 @@ import { getUserById } from "~/services/userService";
 import { calculateProgress } from "~/services/progressService";
 import { getQuizByLessonId, getBestAttempt } from "~/services/quizService";
 import { getCurrentUserId } from "~/lib/session";
-import { parseEnrollmentDateFilter } from "~/lib/enrollment-date-filter";
+import {
+  formatEnrollmentDateFilter,
+  parseEnrollmentDateFilter,
+} from "~/lib/enrollment-date-filter";
 import { UserRole } from "~/db/schema";
 import { Card, CardContent } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
@@ -238,11 +241,9 @@ export default function InstructorStudentRoster({
       </div>
 
       <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-        {!filterError && (
+        {enrollmentDateFilter.kind !== "invalid" && (
           <p className="font-medium">
-            {hasDateRange
-              ? `${enrollmentDateFilter.start} through ${enrollmentDateFilter.end} (UTC)`
-              : "All time"}
+            {formatEnrollmentDateFilter(enrollmentDateFilter)}
           </p>
         )}
         {enrollmentDateFilter.kind !== "all" && (

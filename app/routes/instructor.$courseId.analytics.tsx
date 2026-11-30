@@ -8,7 +8,10 @@ import { MonthlyEnrollmentTable } from "~/components/monthly-enrollment-table";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { requireStaff } from "~/lib/access.server";
-import { parseEnrollmentDateFilter } from "~/lib/enrollment-date-filter";
+import {
+  formatEnrollmentDateFilter,
+  parseEnrollmentDateFilter,
+} from "~/lib/enrollment-date-filter";
 import { parseParams } from "~/lib/validation";
 import {
   getCourseAnalyticsProgress,
@@ -47,27 +50,41 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const enrollmentDateFilter = parseEnrollmentDateFilter(
     new URL(request.url).searchParams
   );
-  const selectedEnrollments =
-    enrollmentDateFilter.kind === "invalid"
-      ? null
-      : getCourseEnrolledStudents(course.id, enrollmentDateFilter);
+  const report = {
+    course: { id: course.id, title: course.title },
+    enrollmentDateFilter,
+  };
+  if (enrollmentDateFilter.kind === "invalid") {
+    return data(
+      {
+        ...report,
+        enrollmentTotal: null,
+        courseCompletion: null,
+        lessonProgress: null,
+        monthlyEnrollments: [],
+      },
+      { headers: privateHeaders }
+    );
+  }
 
-  const courseProgress =
-    selectedEnrollments &&
-    getCourseAnalyticsProgress(course.id, selectedEnrollments);
+  const selectedEnrollments = getCourseEnrolledStudents(
+    course.id,
+    enrollmentDateFilter
+  );
+  const courseProgress = getCourseAnalyticsProgress(
+    course.id,
+    selectedEnrollments
+  );
 
   return data(
     {
-      course: { id: course.id, title: course.title },
-      enrollmentDateFilter,
-      enrollmentTotal: selectedEnrollments?.length ?? null,
-      courseCompletion:
-        selectedEnrollments && courseProgress
-          ? getCourseCompletion(selectedEnrollments, courseProgress)
-          : null,
-      lessonProgress: courseProgress
-        ? getCourseLessonProgress(courseProgress)
-        : null,
+      ...report,
+      enrollmentTotal: selectedEnrollments.length,
+      courseCompletion: getCourseCompletion(
+        selectedEnrollments,
+        courseProgress
+      ),
+      lessonProgress: getCourseLessonProgress(courseProgress),
       monthlyEnrollments: getMonthlyEnrollments(
         selectedEnrollments,
         enrollmentDateFilter
@@ -132,7 +149,10 @@ export default function InstructorCourseAnalytics({
           </p>
           <div className="flex flex-wrap items-end gap-3">
             <div className="space-y-1">
-              <label htmlFor="enrollment-start" className="text-sm font-medium">
+              <label
+                htmlFor="enrollment-start"
+                className="block text-sm font-medium"
+              >
                 Start date
               </label>
               <Input
@@ -147,7 +167,10 @@ export default function InstructorCourseAnalytics({
               />
             </div>
             <div className="space-y-1">
-              <label htmlFor="enrollment-end" className="text-sm font-medium">
+              <label
+                htmlFor="enrollment-end"
+                className="block text-sm font-medium"
+              >
                 End date
               </label>
               <Input
@@ -178,16 +201,14 @@ export default function InstructorCourseAnalytics({
           Enrollment
         </h2>
         <div role="status" aria-atomic="true" className="space-y-1">
-          {error ? (
+          {enrollmentDateFilter.kind === "invalid" ? (
             <p id="enrollment-date-error" className="text-destructive">
-              {error}
+              {enrollmentDateFilter.error}
             </p>
           ) : (
             <>
               <p className="font-medium">
-                {enrollmentDateFilter.kind === "range"
-                  ? `${start} through ${end} (UTC)`
-                  : "All time"}
+                {formatEnrollmentDateFilter(enrollmentDateFilter)}
               </p>
               <p className="text-muted-foreground">
                 {enrollmentTotal === 0

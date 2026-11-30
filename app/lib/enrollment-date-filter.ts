@@ -41,3 +41,9 @@ export function parseEnrollmentDateFilter(
 
   return { kind: "range", start, end };
 }
+
+export function formatEnrollmentDateFilter(filter: EnrollmentDateFilter) {
+  return filter.kind === "range"
+    ? `${filter.start} through ${filter.end} (UTC)`
+    : "All time";
+}

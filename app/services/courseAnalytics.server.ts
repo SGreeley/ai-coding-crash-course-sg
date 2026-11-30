@@ -1,3 +1,6 @@
+// ─── Course Analytics Service ───
+// Loads current course lessons and recorded progress for the selected enrollment group.
+
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "~/db";
 import {
@@ -6,9 +9,6 @@ import {
   lessons,
   modules,
 } from "~/db/schema";
-
-// ─── Course Analytics Service ───
-// Loads current course lessons and recorded progress for the selected enrollment group.
 
 type SelectedEnrollment = { userId: number };
 
@@ -22,7 +22,6 @@ export function getCourseAnalyticsProgress(
     .select({
       lessonId: lessons.id,
       lessonTitle: lessons.title,
-      moduleId: modules.id,
       moduleTitle: modules.title,
     })
     .from(modules)
@@ -37,9 +36,7 @@ export function getCourseAnalyticsProgress(
   >();
   if (currentLessons.length === 0) return { currentLessons, progressByStudent };
 
-  const studentIds = [
-    ...new Set(selectedEnrollments.map(({ userId }) => userId)),
-  ];
+  const studentIds = selectedEnrollments.map(({ userId }) => userId);
   // Keep the bound parameter count below SQLite's limit for large courses.
   for (
     let offset = 0;
